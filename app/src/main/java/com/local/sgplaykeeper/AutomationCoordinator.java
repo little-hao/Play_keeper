@@ -23,12 +23,13 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Per-account, foreground-only automation for the Play Keeper WebViews.
+ * Per-account automation for the Play Keeper WebViews.
  *
- * The coordinator intentionally operates through the visible page DOM. It does not call private
- * game APIs or retain account credentials. Auction operations keep one item and preserve the
- * site's default unit price. Store sell operations are kept separate because they use a different
- * page and confirmation dialog. Both flows re-read and verify the visible DOM before confirming.
+ * Mutating workflows continue to operate through the visible page DOM. A separate read-only API
+ * observer may borrow the WebView session in memory to compare structured state with DOM results;
+ * it never retains credentials or forwards the bearer token to the VPS. Auction operations keep
+ * one item and preserve the site's default unit price. Store sell operations are kept separate
+ * because they use a different page and confirmation dialog.
  */
 final class AutomationCoordinator {
     interface Host {
@@ -150,6 +151,7 @@ final class AutomationCoordinator {
     private final SharedPreferences preferences;
     private final Host host;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final AfkApiClient afkApiClient = new AfkApiClient();
     private final RuntimeState[] states;
     private boolean stopped;
 
@@ -170,6 +172,7 @@ final class AutomationCoordinator {
 
     void stop() {
         stopped = true;
+        afkApiClient.cancelAll();
         for (RuntimeState state : states) state.epoch.advance();
         handler.removeCallbacksAndMessages(null);
     }
@@ -791,6 +794,73 @@ final class AutomationCoordinator {
                 0, 30), 3_000L);
     }
 
+    void runApiObservationNow(int accountIndex) {
+        requireAccount(accountIndex);
+        RuntimeState state = states[accountIndex];
+        if (state.apiObservationRunning) {
+            host.showMessage(accountName(accountIndex) + "接口观察正在执行");
+            return;
+        }
+        WebView view;
+        try {
+            view = host.requireWebView(accountIndex);
+        } catch (RuntimeException error) {
+            failApiObservation(accountIndex, "账号页面未就绪");
+            return;
+        }
+        int generation = ++state.apiObservationGeneration;
+        state.apiObservationRunning = true;
+        state.apiObservationStatus = "running";
+        state.apiObservationMessage = "正在读取本机登录会话";
+        state.apiObservationStartedAt = System.currentTimeMillis();
+        state.apiObservationCompletedAt = 0L;
+        state.apiObservation = new JSONObject();
+        host.onAutomationChanged();
+        view.evaluateJavascript(AfkApiClient.SESSION_EXTRACTION_SCRIPT, encoded -> {
+            if (stopped || generation != state.apiObservationGeneration) return;
+            JSONObject session = decodeObject(encoded);
+            if (session == null || !session.optBoolean("ok", false)) {
+                failApiObservation(accountIndex, "未读取到挂机辅助登录会话，请先登录该账号");
+                return;
+            }
+            AfkApiClient.Session credentials = new AfkApiClient.Session(
+                    session.optString("token", ""), session.optString("uid", ""));
+            // Remove the token-bearing object reference before any telemetry is assembled.
+            session = null;
+            if (!credentials.isValid()) {
+                failApiObservation(accountIndex, "挂机辅助登录会话格式无效");
+                return;
+            }
+            state.apiObservationMessage = "正在并行读取只读接口";
+            host.onAutomationChanged();
+            afkApiClient.observe(credentials, observation -> handler.post(() -> {
+                if (stopped || generation != state.apiObservationGeneration) return;
+                state.apiObservationRunning = false;
+                state.apiObservationStatus = observation.status;
+                state.apiObservationMessage = observation.message;
+                state.apiObservationCompletedAt = System.currentTimeMillis();
+                try {
+                    state.apiObservation = observation.toJson();
+                } catch (JSONException ignored) {
+                    state.apiObservation = new JSONObject();
+                }
+                host.onAutomationChanged();
+                host.showMessage(accountName(accountIndex) + "：" + observation.message);
+            }));
+        });
+    }
+
+    private void failApiObservation(int accountIndex, String message) {
+        RuntimeState state = states[accountIndex];
+        state.apiObservationRunning = false;
+        state.apiObservationStatus = "error";
+        state.apiObservationMessage = message;
+        state.apiObservationCompletedAt = System.currentTimeMillis();
+        state.apiObservation = new JSONObject();
+        host.onAutomationChanged();
+        host.showMessage(accountName(accountIndex) + "：" + message);
+    }
+
     void runPrestigeNow(int accountIndex) {
         requireAccount(accountIndex);
         runPrestigeItems(accountIndex, true, false);
@@ -936,6 +1006,13 @@ final class AutomationCoordinator {
         automation.put("completableTimedOut", state.completableTimedOut);
         automation.put("dailyRoutineFailureStep", state.dailyRoutineFailureStep);
         automation.put("dailyRoutineFailureReason", state.dailyRoutineFailureReason);
+        JSONObject apiObservation = new JSONObject(state.apiObservation.toString());
+        apiObservation.put("status", state.apiObservationStatus);
+        apiObservation.put("message", state.apiObservationMessage);
+        apiObservation.put("running", state.apiObservationRunning);
+        apiObservation.put("startedAt", state.apiObservationStartedAt);
+        apiObservation.put("completedAt", state.apiObservationCompletedAt);
+        automation.put("apiObservation", apiObservation);
         automation.put("inventoryItems", new JSONArray(parseAutomationItems(
                 inventoryItemsText(accountIndex), 20, "监控道具")));
         automation.put("inventoryLastRunAt", preferences.getLong(
@@ -4835,5 +4912,12 @@ final class AutomationCoordinator {
         int equipmentBatchSignalCount;
         boolean equipmentUnequipVerified;
         String selectedDungeonSkill = "";
+        boolean apiObservationRunning;
+        String apiObservationStatus = "idle";
+        String apiObservationMessage = "尚未运行只读接口观察";
+        long apiObservationStartedAt;
+        long apiObservationCompletedAt;
+        int apiObservationGeneration;
+        JSONObject apiObservation = new JSONObject();
     }
 }

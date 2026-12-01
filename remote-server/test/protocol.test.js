@@ -408,6 +408,17 @@ test("device telemetry and browser command complete a round trip", async (contex
   assert.equal(completedTasks.command, "run_completed_tasks");
   assert.equal(completedTasks.parameters.accountIndex, 2);
 
+  const apiObservationPromise = nextJson(device, "command.request");
+  control.send(JSON.stringify({
+    type: "command.send",
+    deviceId: "PK-ABCDEF123456",
+    command: "run_api_observation",
+    parameters: { accountIndex: 2 }
+  }));
+  const apiObservation = await apiObservationPromise;
+  assert.equal(apiObservation.command, "run_api_observation");
+  assert.equal(apiObservation.parameters.accountIndex, 2);
+
   const cancelPromise = nextJson(device, "command.request");
   control.send(JSON.stringify({
     type: "command.send",
@@ -497,7 +508,7 @@ test("health endpoint and iPhone dashboard are served", async (context) => {
   const health = await fetch(`http://127.0.0.1:${port}/health`);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), {
-    ok: true, service: "play-keeper-relay", version: "2.0.8"
+    ok: true, service: "play-keeper-relay", version: "2.0.9-rc2"
   });
 
   const dashboard = await fetch(`http://127.0.0.1:${port}/`);

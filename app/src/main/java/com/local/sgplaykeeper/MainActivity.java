@@ -1828,6 +1828,13 @@ public final class MainActivity extends Activity {
                     resultMessage = "已启动完成任务奖励领取";
                     break;
                 }
+                case "run_api_observation": {
+                    int index = requiredAccountIndex(parameters);
+                    automationCoordinator.runApiObservationNow(index);
+                    success = true;
+                    resultMessage = "已启动只读接口观察；不会切换页面或修改游戏状态";
+                    break;
+                }
                 case "run_seller_cleanup": {
                     int index = requiredAccountIndex(parameters);
                     automationCoordinator.runSellerCleanupNow(index);

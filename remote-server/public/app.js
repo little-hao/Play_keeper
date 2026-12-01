@@ -1561,6 +1561,25 @@ function renderDevices() {
     card.querySelector(".automation-status").textContent = automation.busy
       ? `运行中 · ${automation.lastMessage || "正在执行"}`
       : (automation.lastMessage || "尚未运行");
+    const apiObservation = automation.apiObservation && typeof automation.apiObservation === "object"
+      ? automation.apiObservation : {};
+    const apiObservationStatus = card.querySelector(".api-observation-status");
+    if (apiObservation.running === true) {
+      apiObservationStatus.textContent = `接口观察运行中 · ${apiObservation.message || "正在读取"}`;
+    } else if (["ok", "partial"].includes(apiObservation.status)) {
+      const pieces = [
+        `地图 ${Number(apiObservation.mapCount) >= 0 ? apiObservation.mapCount : "--"}`,
+        `已接任务 ${Number(apiObservation.acceptedTaskCount) >= 0 ? apiObservation.acceptedTaskCount : "--"}`,
+        `可完成 ${Number(apiObservation.completableTaskCount) >= 0 ? apiObservation.completableTaskCount : "--"}`,
+        `可接 ${Number(apiObservation.availableTaskCount) >= 0 ? apiObservation.availableTaskCount : "--"}`,
+        `背包 ${Number(apiObservation.bagItemKinds) >= 0 ? `${apiObservation.bagItemKinds}类` : "--"}`,
+        apiObservation.recommendedSkillName ? `建议技能 ${apiObservation.recommendedSkillName}` : ""
+      ].filter(Boolean);
+      apiObservationStatus.textContent = `${apiObservation.status === "ok" ? "接口观察完成" : "接口观察部分完成"}`
+        + ` · ${pieces.join(" · ")} · ${formatDateTime(apiObservation.completedAt)}`;
+    } else if (apiObservation.status === "error") {
+      apiObservationStatus.textContent = `接口观察失败 · ${apiObservation.message || "请确认该账号已登录挂机辅助"}`;
+    }
     const confirmation = card.querySelector(".automation-confirmation");
     if (automation.awaitingConfirmation === true) {
       confirmation.classList.remove("hidden");
@@ -1724,6 +1743,10 @@ function renderDevices() {
     card.querySelector(".run-completed-tasks").addEventListener("click", () => {
       sendCommand(device.deviceId, "run_completed_tasks", { accountIndex: activeAccountIndex });
       addLog(`${accountLabel(accounts, activeAccountIndex)} 已开始单独领取完成任务奖励`);
+    });
+    card.querySelector(".run-api-observation").addEventListener("click", () => {
+      sendCommand(device.deviceId, "run_api_observation", { accountIndex: activeAccountIndex });
+      addLog(`${accountLabel(accounts, activeAccountIndex)} 已开始只读接口观察`);
     });
     card.querySelector(".run-prestige").addEventListener("click", () => {
       if (saveAutomation()) sendCommand(device.deviceId, "run_prestige_items", { accountIndex: activeAccountIndex });
