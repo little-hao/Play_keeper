@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Play Keeper 自动捕捉 / 神宠自动合宠",
-  "version": "1.8.11",
-  "description": "口袋宠物 Windows 浏览器工具 v1.8.11：锁定合成终态并排除表单占位文字误报。",
+  "version": "1.8.12",
+  "description": "口袋宠物 Windows 浏览器工具 v1.8.12：降低合成页 DOM 扫描开销并强化长周期诊断。",
   "permissions": [
     "debugger",
     "tabs"

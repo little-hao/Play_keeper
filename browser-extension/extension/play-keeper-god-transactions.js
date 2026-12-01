@@ -4,7 +4,7 @@
   if (window.__PK_GOD_TRANSACTIONS_V150__) return;
   window.__PK_GOD_TRANSACTIONS_V150__ = true;
 
-  const VERSION = "1.8.11";
+  const VERSION = "1.8.12";
   const TRUSTED_CLICK_MESSAGE = "pk-auto-capture/trusted-click-v1";
   const TRUSTED_CLICK_PING = "pk-auto-capture/ping-v1";
   const BROWSER_CONTEXT_MESSAGE = "pk-auto-capture/browser-context-v1";
@@ -20,6 +20,19 @@
   const AUTO_CHECKPOINT_KEY = "pk-god-auto-checkpoint-v1";
   const DIAGNOSTIC_SESSION_KEY = "pk-god-transactions-diagnostic-v3";
   const STATUS_POSITION_KEY = "pk-god-status-position-v1";
+  const DIAGNOSTIC_MAX_EVENTS = 2000;
+  const DIAGNOSTIC_PERSISTED_EVENTS = 1600;
+  const DIAGNOSTIC_PERSIST_FALLBACKS = [1600, 1200, 800, 400];
+  const DIAGNOSTIC_COMPACT_WINDOW_MS = 15000;
+  const COMPACTABLE_DIAGNOSTIC_EVENTS = new Set([
+    "trusted-click/request",
+    "trusted-click/success",
+    "automation/checkpoint",
+    "navigation/synthesis-page-stable",
+    "navigation/evolution-page-stable",
+    "lifecycle/visibilitychange",
+    "lifecycle/visibilitychange-browser-context",
+  ]);
   function readAutoCheckpoint() {
     try {
       const value = JSON.parse(localStorage.getItem(AUTO_CHECKPOINT_KEY) || "null");
@@ -33,7 +46,7 @@
   function readPersistedDiagnosticLog() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(DIAGNOSTIC_SESSION_KEY) || "null");
-      return Array.isArray(saved?.events) ? saved.events.slice(-1000) : [];
+      return Array.isArray(saved?.events) ? saved.events.slice(-DIAGNOSTIC_PERSISTED_EVENTS) : [];
     } catch (_) {
       return [];
     }
@@ -47,6 +60,34 @@
   let autoPlanSignature = "";
   let lastAutomatedClick = null;
   const takeover = { active: false, startedAt: 0, reason: "" };
+
+  function compactDiagnosticEvent(entry) {
+    if (!COMPACTABLE_DIAGNOSTIC_EVENTS.has(entry.event)) return false;
+    let signature;
+    try {
+      signature = JSON.stringify([entry.event, entry.action, entry.details]);
+    } catch (_) {
+      return false;
+    }
+    const entryTime = Date.parse(entry.at) || Date.now();
+    const earliest = Math.max(0, diagnosticLog.length - 24);
+    for (let index = diagnosticLog.length - 1; index >= earliest; index -= 1) {
+      const previous = diagnosticLog[index];
+      const previousTime = Date.parse(previous.lastAt || previous.at) || 0;
+      if (entryTime - previousTime > DIAGNOSTIC_COMPACT_WINDOW_MS) break;
+      let previousSignature;
+      try {
+        previousSignature = JSON.stringify([previous.event, previous.action, previous.details]);
+      } catch (_) {
+        continue;
+      }
+      if (signature !== previousSignature) continue;
+      previous.repeatCount = Number(previous.repeatCount || 1) + 1;
+      previous.lastAt = entry.at;
+      return true;
+    }
+    return false;
+  }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   class AutomationStopRequestedError extends Error {
@@ -133,21 +174,30 @@
         safeDetails = { serializationError: true, summary: String(details) };
       }
     }
-    diagnosticLog.push({
+    const entry = {
       at: new Date().toISOString(),
       version: VERSION,
       event,
       action: runtime.lastAction || "",
       details: safeDetails,
-    });
-    if (diagnosticLog.length > 1000) diagnosticLog.splice(0, diagnosticLog.length - 1000);
+    };
+    if (!compactDiagnosticEvent(entry)) diagnosticLog.push(entry);
+    if (diagnosticLog.length > DIAGNOSTIC_MAX_EVENTS) {
+      diagnosticLog.splice(0, diagnosticLog.length - DIAGNOSTIC_MAX_EVENTS);
+    }
     clearTimeout(diagnosticPersistTimer);
     diagnosticPersistTimer = setTimeout(() => {
-      try {
-        sessionStorage.setItem(DIAGNOSTIC_SESSION_KEY, JSON.stringify({
-          version: VERSION, savedAt: new Date().toISOString(), events: diagnosticLog.slice(-1000),
-        }));
-      } catch (_) {}
+      for (const limit of DIAGNOSTIC_PERSIST_FALLBACKS) {
+        try {
+          sessionStorage.setItem(DIAGNOSTIC_SESSION_KEY, JSON.stringify({
+            version: VERSION,
+            savedAt: new Date().toISOString(),
+            retainedEventLimit: limit,
+            events: diagnosticLog.slice(-limit),
+          }));
+          break;
+        } catch (_) {}
+      }
     }, 50);
   }
 
@@ -609,43 +659,63 @@
   async function waitForSynthesisPetOptions(slotIndex, roleLabel) {
     const startedAt = Date.now();
     let overlaySeenAt = 0;
-    let stableEmptySince = 0;
-    let emptySignature = "";
+    let observedPopup = null;
+    let lastPopupMutationAt = startedAt;
+    let popupMutationCount = 0;
     const maxWaitMs = 5000;
     const minimumOverlayAgeMs = 1500;
     const stableEmptyMs = 1000;
-    while (Date.now() - startedAt < maxWaitMs) {
-      const candidate = Array.from(document.querySelectorAll(".content-bor2 .pet-popup"))[slotIndex];
-      const overlay = candidate?.querySelector(".pet-overlay");
-      if (!overlay || !isVisible(overlay)) {
-        overlaySeenAt = 0;
-        stableEmptySince = 0;
-        emptySignature = "";
+    const observer = new MutationObserver(() => {
+      lastPopupMutationAt = Date.now();
+      popupMutationCount += 1;
+    });
+    try {
+      while (Date.now() - startedAt < maxWaitMs) {
+        const candidate = Array.from(document.querySelectorAll(".content-bor2 .pet-popup"))[slotIndex];
+        if (candidate !== observedPopup) {
+          observer.disconnect();
+          observedPopup = candidate || null;
+          overlaySeenAt = 0;
+          lastPopupMutationAt = Date.now();
+          if (observedPopup) {
+            observer.observe(observedPopup, {
+              subtree: true, childList: true, characterData: true, attributes: true,
+            });
+          }
+        }
+        const overlay = candidate?.querySelector(".pet-overlay");
+        if (!overlay || !isVisible(overlay)) {
+          overlaySeenAt = 0;
+          await sleep(100);
+          continue;
+        }
+        if (!overlaySeenAt) {
+          overlaySeenAt = Date.now();
+          lastPopupMutationAt = overlaySeenAt;
+        }
+        const optionCount = candidate.querySelectorAll(".pet-item").length;
+        if (optionCount > 0) return candidate;
+        const loading = Array.from(candidate.querySelectorAll(".loading,.loading-icon,.uni-load-more,[class*='loading']"))
+          .some(isVisible);
+        const now = Date.now();
+        if (loading) lastPopupMutationAt = now;
+        const overlayAge = now - overlaySeenAt;
+        const stableEmptyAge = now - lastPopupMutationAt;
+        if (!loading && overlayAge >= minimumOverlayAgeMs && stableEmptyAge >= stableEmptyMs) {
+          logEvent("synthesis/pet-options-stable-empty", {
+            role: roleLabel, slotIndex, overlayAge, stableEmptyAge, maxWaitMs, popupMutationCount,
+          });
+          return null;
+        }
         await sleep(100);
-        continue;
       }
-      if (!overlaySeenAt) overlaySeenAt = Date.now();
-      const optionCount = candidate.querySelectorAll(".pet-item").length;
-      if (optionCount > 0) return candidate;
-      const loading = Array.from(candidate.querySelectorAll(".loading,.loading-icon,.uni-load-more,[class*='loading']"))
-        .some(isVisible);
-      const signature = `${normalize(candidate.textContent)}|${candidate.querySelectorAll("*").length}`;
-      if (loading || signature !== emptySignature) {
-        emptySignature = signature;
-        stableEmptySince = Date.now();
-      } else if (!stableEmptySince) stableEmptySince = Date.now();
-      const overlayAge = Date.now() - overlaySeenAt;
-      const stableEmptyAge = Date.now() - stableEmptySince;
-      if (!loading && overlayAge >= minimumOverlayAgeMs && stableEmptyAge >= stableEmptyMs) {
-        logEvent("synthesis/pet-options-stable-empty", {
-          role: roleLabel, slotIndex, overlayAge, stableEmptyAge, maxWaitMs,
-        });
-        return null;
-      }
-      await sleep(100);
+      logEvent("synthesis/pet-options-wait-timeout", {
+        role: roleLabel, slotIndex, maxWaitMs, popupMutationCount,
+      });
+      return null;
+    } finally {
+      observer.disconnect();
     }
-    logEvent("synthesis/pet-options-wait-timeout", { role: roleLabel, slotIndex, maxWaitMs });
-    return null;
   }
 
   function hasForcedPetOptionIndex(value) {
@@ -1038,13 +1108,45 @@
     return synthesisOutcomePriority(candidate) > synthesisOutcomePriority(current) ? candidate : current;
   }
 
+  const SYNTHESIS_OUTCOME_ROOT_SELECTORS = [
+    ".content-bor2",
+    ".uni-toast",
+    ".uni-toast__content",
+    ".uni-popup",
+    ".uni-popup__wrapper",
+    ".uni-dialog",
+    ".custom-modal",
+    ".modal",
+    ".dialog",
+    "[role='alert']",
+    "[role='dialog']",
+  ];
+
+  function synthesisOutcomeRoots() {
+    const roots = [];
+    const seen = new Set();
+    for (const selector of SYNTHESIS_OUTCOME_ROOT_SELECTORS) {
+      for (const element of document.querySelectorAll(selector)) {
+        if (seen.has(element) || !isVisible(element)) continue;
+        seen.add(element);
+        roots.push(element);
+      }
+    }
+    return roots;
+  }
+
   function readSynthesisOutcome() {
-    const matches = Array.from(document.querySelectorAll("uni-view,uni-text,span,p,div"))
-      .filter(isVisible)
-      .map((element) => String(element.innerText || element.textContent || "").trim().replace(/\s+/g, " "))
-      .map(classifySynthesisOutcomeText)
-      .filter(Boolean)
-      .sort((a, b) => a.text.length - b.text.length);
+    const candidates = [];
+    const seen = new Set();
+    for (const root of synthesisOutcomeRoots()) {
+      for (const element of [root, ...root.querySelectorAll("uni-view,uni-text,span,p,div")]) {
+        if (seen.has(element) || !isVisible(element)) continue;
+        seen.add(element);
+        const result = classifySynthesisOutcomeText(element.innerText || element.textContent || "");
+        if (result) candidates.push(result);
+      }
+    }
+    const matches = candidates.sort((a, b) => a.text.length - b.text.length);
     return matches[0] || null;
   }
 
@@ -1076,7 +1178,7 @@
         if (final) return final;
         const visible = readSynthesisOutcome();
         return visible && visible.text !== before ? visible : null;
-      }, 25000, 120);
+      }, 25000, 250);
       return { result, observed };
     } finally {
       observer.disconnect();
