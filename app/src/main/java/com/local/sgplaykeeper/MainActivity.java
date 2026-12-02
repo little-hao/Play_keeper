@@ -76,9 +76,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -106,6 +108,7 @@ public final class MainActivity extends Activity {
     private static final String PREF_HIGH_PERFORMANCE = "high_performance_accounts";
     private static final String PREF_ENVIRONMENT_PRESET = "environment_preset";
     private static final String PREF_IMPORTED_AUTOMATION = "imported_automation_manifests";
+    private static final String PREF_AUTOMATION_RUN_HISTORY = "automation_run_history_v1";
     private static final int REQUEST_IMPORT_AUTOMATION = 701;
     private static final int REQUEST_EXPORT_AUTOMATION = 702;
     private static final int MAX_MANIFEST_BYTES = 64 * 1024;
@@ -847,6 +850,11 @@ public final class MainActivity extends Activity {
                 view -> launchAutomationManifestPicker(accountIndex));
         content.addView(importButton, automationActionParams());
 
+        int historyCount = automationRunHistory(accountIndex).size();
+        Button historyButton = makeButton("本实例运行历史（" + historyCount + "）",
+                view -> showAutomationRunHistory(accountIndex));
+        content.addView(historyButton, automationActionParams());
+
         new AlertDialog.Builder(this)
                 .setTitle("自动化中心")
                 .setView(scroll)
@@ -918,6 +926,8 @@ public final class MainActivity extends Activity {
             showToast("已有自动化流程正在运行");
             return;
         }
+        final long startedAt = System.currentTimeMillis();
+        final String runOrigin = AutomationRunHistory.originOf(session.webView.getUrl());
         final ReadOnlyWorkflowRunner[] holder = new ReadOnlyWorkflowRunner[1];
         ReadOnlyWorkflowRunner runner = new ReadOnlyWorkflowRunner(manifest,
                 new ReadOnlyWorkflowRunner.Bridge() {
@@ -944,6 +954,7 @@ public final class MainActivity extends Activity {
             }
         }, result -> {
             if (activeReadOnlyWorkflow != holder[0]) return;
+            recordAutomationRun(session.index, manifest, runOrigin, startedAt, result);
             activeReadOnlyWorkflow = null;
             activeReadOnlyWorkflowSession = null;
             if (readOnlyWorkflowDialog != null) {
@@ -986,6 +997,80 @@ public final class MainActivity extends Activity {
                 .setTitle(manifest.name + (result.passed ? " · 已完成" : " · 已停止"))
                 .setMessage(details.toString())
                 .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private void recordAutomationRun(int accountIndex, AutomationManifest manifest, String origin,
+                                     long startedAt, ReadOnlyWorkflowRunner.Result result) {
+        String failedStepId = "";
+        int completedSteps = 0;
+        for (ReadOnlyWorkflowRunner.StepResult step : result.steps) {
+            if (step.passed) completedSteps++;
+            else if (failedStepId.isEmpty()) failedStepId = step.id;
+        }
+        AutomationRunHistory.Entry entry = new AutomationRunHistory.Entry(accountIndex,
+                manifest.id, manifest.name, manifest.version, origin, startedAt,
+                System.currentTimeMillis(), result.passed, result.message, failedStepId,
+                completedSteps, manifest.workflow == null ? 0 : manifest.workflow.steps.size());
+        String source = preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]");
+        preferences.edit().putString(PREF_AUTOMATION_RUN_HISTORY,
+                AutomationRunHistory.append(source, entry)).apply();
+    }
+
+    private List<AutomationRunHistory.Entry> automationRunHistory(int accountIndex) {
+        return AutomationRunHistory.forAccount(
+                preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]"), accountIndex);
+    }
+
+    private void showAutomationRunHistory(int accountIndex) {
+        List<AutomationRunHistory.Entry> entries = automationRunHistory(accountIndex);
+        StringBuilder details = new StringBuilder();
+        if (entries.isEmpty()) {
+            details.append("尚无运行记录。每次仍需用户确认后才能运行。");
+        } else {
+            SimpleDateFormat format = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault());
+            for (AutomationRunHistory.Entry entry : entries) {
+                long durationMs = Math.max(0L, entry.finishedAt - entry.startedAt);
+                details.append(entry.passed ? "✓ " : "✗ ")
+                        .append(format.format(new Date(entry.finishedAt)))
+                        .append(" · ").append(entry.scriptName)
+                        .append(" v").append(entry.scriptVersion)
+                        .append("\n").append(entry.origin.isEmpty() ? "来源未记录" : entry.origin)
+                        .append(" · ").append(entry.completedStepCount).append("/")
+                        .append(entry.totalStepCount).append(" 步 · ")
+                        .append(durationMs / 1000d).append(" 秒");
+                if (!entry.failedStepId.isEmpty()) {
+                    details.append("\n失败步骤：").append(entry.failedStepId);
+                }
+                if (!entry.message.isEmpty()) details.append("\n").append(entry.message);
+                details.append("\n\n");
+            }
+            details.append("仅保存在本机；不记录页面正文、表单值、Cookie 或完整网址。");
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(accountDisplayName(accountIndex) + " · 自动化历史")
+                .setMessage(details.toString())
+                .setNegativeButton("关闭", null);
+        if (!entries.isEmpty()) {
+            builder.setPositiveButton("清空本实例", (dialog, which) ->
+                    confirmClearAutomationRunHistory(accountIndex));
+        }
+        builder.show();
+    }
+
+    private void confirmClearAutomationRunHistory(int accountIndex) {
+        new AlertDialog.Builder(this)
+                .setTitle("清空自动化历史")
+                .setMessage("只清空 " + accountDisplayName(accountIndex)
+                        + " 的本机运行记录，不删除脚本或网页数据。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", (dialog, which) -> {
+                    String source = preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]");
+                    preferences.edit().putString(PREF_AUTOMATION_RUN_HISTORY,
+                            AutomationRunHistory.clearAccount(source, accountIndex)).apply();
+                    showToast("已清空本实例自动化历史");
+                })
                 .show();
     }
 

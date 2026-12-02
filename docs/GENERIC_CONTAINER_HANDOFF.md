@@ -4,7 +4,7 @@
 
 - 分支：`codex/generic-container-v2.0.9-sync`
 - 基线：通用容器 rc9 合并 `codex/v2.0.9-api-observation`
-- Android 测试版本：`2.0.9-rc10-candidate`
+- Android 测试版本：`2.0.9-rc11-candidate`
 - applicationId：`com.local.sgplaykeeper.candidate`
 - versionCode：`2000910`
 - 逐步实现记录：`docs/GENERIC_CONTAINER_DEVELOPMENT_LOG.md`
@@ -31,11 +31,12 @@ git switch codex/generic-container-v2.0.9-sync
 - 当前实例可通过“网址”直接配置自定义首页；顶部两行工具可收起并记住状态。
 - 收起后的“展开工具”支持在安全区内拖动并持久化位置。
 - 合并 v2.0.9 的日常任务后置验证、副本启动证据和挂机辅助只读 API 观察，不改变通用 workflow 的权限边界。
+- 通用 workflow 按实例保留最多 100 条本地运行历史，可查看结果、步骤进度和失败步骤并单独清空；历史不保存网页正文、表单值、Cookie 或完整 URL。
 
 ## 当前边界
 
 - 自定义清单没有持久化自动启用状态；每次运行都需要用户确认。
-- 执行器只生成内置固定代码，不接受 manifest 提供的任意 JavaScript；尚无持久化运行历史，也不支持文本输入。
+- 执行器只生成内置固定代码，不接受 manifest 提供的任意 JavaScript；本地历史仅保存脱敏运行元数据，不支持文本输入。
 - SGPlay 自动化仍由原 `AutomationCoordinator` 执行。
 - 没有伪造 Android ID、GPU、Canvas、传感器、TLS 或网络出口，也不绕过网站限制。
 
@@ -79,3 +80,5 @@ rc8 发布者签名基础 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc8-generi
 rc9 受控交互引擎 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc9-generic-candidate.apk`；SHA-256：`b160d310b808b59b3a0e4951e90b529e4efa6761fcc7e2fe0c8f9e9969caf26f`。
 
 rc10 v2.0.9 同步 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-candidate.apk`；SHA-256：`179e4fd12e6f2745a8ad4021bdf9cacde500486da2365a6242f6b49b7c36d82a`。
+
+rc11 本地运行历史 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc11-generic-candidate.apk`；SHA-256：`6bcc0ee07fee3fd4f06a5bdaba0e431273b0f755fc98f680926e7f24b1418702`。

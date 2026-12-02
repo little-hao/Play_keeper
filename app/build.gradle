@@ -15,9 +15,9 @@ android {
         applicationId 'com.local.sgplaykeeper'
         minSdk 26
         targetSdk 35
-        // Generic candidate continues after rc9 and includes the v2.0.9 sync.
-        versionCode 2000910
-        versionName '2.0.9-rc10'
+        // Generic candidate continues after the v2.0.9 sync with local run history.
+        versionCode 2000911
+        versionName '2.0.9-rc11'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
@@ -90,7 +90,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2000910)
+            output.versionCode.set(2000911)
         }
     }
 }

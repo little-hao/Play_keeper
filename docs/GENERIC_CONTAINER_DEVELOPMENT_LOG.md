@@ -247,3 +247,14 @@
 - 版本升为 `2.0.9-rc10-candidate`，versionCode `2000910`，使用历史保留证书签名。
 - APK 大小：`2667634` 字节；SHA-256：`179e4fd12e6f2745a8ad4021bdf9cacde500486da2365a6242f6b49b7c36d82a`。
 - 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-candidate.apk`。
+
+## 2026-12-02 · 步骤 14 · rc11 脱敏本地运行历史
+
+- 自动化中心新增“本实例运行历史”，按实例展示通用 workflow 的脚本、版本、规范化 origin、开始时间、耗时、结果、步骤进度和失败步骤。
+- 历史记录全局最多保留 100 条，可只清空当前实例；损坏的本地 JSON 会被安全忽略，不阻塞下一次运行。
+- 隐私边界明确排除 DOM 正文、选择器、表单值、Cookie 及 URL 路径、查询参数和片段。
+- 每次运行仍需用户明确确认，交互能力仍要求已验证发布者签名；未新增文本输入、任意 JavaScript 或后台无人值守。
+- 新增 4 项运行历史单元测试；Android Candidate 单元测试 80/80、lint 和 assemble 全部通过。
+- 版本升为 `2.0.9-rc11-candidate`，versionCode `2000911`，使用历史保留证书签名。
+- APK 大小：`2671198` 字节；SHA-256：`6bcc0ee07fee3fd4f06a5bdaba0e431273b0f755fc98f680926e7f24b1418702`。
+- 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc11-generic-candidate.apk`。
