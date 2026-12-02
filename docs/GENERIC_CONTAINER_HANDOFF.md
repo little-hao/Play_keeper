@@ -4,7 +4,7 @@
 
 - 分支：`codex/generic-container-v2.0.9-sync`
 - 基线：通用容器 rc9 合并 `codex/v2.0.9-api-observation`
-- Android 测试版本：`2.0.9-rc11-candidate`
+- Android 测试版本：`2.0.9-rc12-candidate`
 - applicationId：`com.local.sgplaykeeper.candidate`
 - versionCode：`2000910`
 - 逐步实现记录：`docs/GENERIC_CONTAINER_DEVELOPMENT_LOG.md`
@@ -32,10 +32,11 @@ git switch codex/generic-container-v2.0.9-sync
 - 收起后的“展开工具”支持在安全区内拖动并持久化位置。
 - 合并 v2.0.9 的日常任务后置验证、副本启动证据和挂机辅助只读 API 观察，不改变通用 workflow 的权限边界。
 - 通用 workflow 按实例保留最多 100 条本地运行历史，可查看结果、步骤进度和失败步骤并单独清空；历史不保存网页正文、表单值、Cookie 或完整 URL。
+- 导入的 workflow 具备按实例持久化的显式启用状态；导入或更新后默认未启用，启用后每次运行仍需再次确认。
 
 ## 当前边界
 
-- 自定义清单没有持久化自动启用状态；每次运行都需要用户确认。
+- 自定义清单的实例级启用状态已持久化，但不代表自动执行；每次运行仍需要用户确认。
 - 执行器只生成内置固定代码，不接受 manifest 提供的任意 JavaScript；本地历史仅保存脱敏运行元数据，不支持文本输入。
 - SGPlay 自动化仍由原 `AutomationCoordinator` 执行。
 - 没有伪造 Android ID、GPU、Canvas、传感器、TLS 或网络出口，也不绕过网站限制。
@@ -44,7 +45,7 @@ git switch codex/generic-container-v2.0.9-sync
 
 1. 用本地 DOM 夹具和真机页面标定 SGPlay 签到/领取任务的选择器、等待和后置证据。
 2. 使用独立官方发布者密钥生成低风险 SGPlay `.pkauto`，私钥不进入 Git。
-3. 评审是否需要实例级启用状态；继续保留逐次运行确认。暂不增加文本输入、交易或后台无人值守。
+3. 真机验证实例级启用/停用、更新后复位和逐次运行确认。暂不增加文本输入、交易或后台无人值守。
 
 ## 构建与测试
 
@@ -82,3 +83,5 @@ rc9 受控交互引擎 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc9-generic-c
 rc10 v2.0.9 同步 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-candidate.apk`；SHA-256：`179e4fd12e6f2745a8ad4021bdf9cacde500486da2365a6242f6b49b7c36d82a`。
 
 rc11 本地运行历史 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc11-generic-candidate.apk`；SHA-256：`6bcc0ee07fee3fd4f06a5bdaba0e431273b0f755fc98f680926e7f24b1418702`。
+
+rc12 实例级启用状态 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc12-generic-candidate.apk`；SHA-256：`0ec92ddfcb6c3eccb5e17ca396866c6ff7a6a27bd09efdf4c2b03859afeccdbf`。

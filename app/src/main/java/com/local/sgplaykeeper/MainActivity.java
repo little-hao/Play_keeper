@@ -109,6 +109,7 @@ public final class MainActivity extends Activity {
     private static final String PREF_ENVIRONMENT_PRESET = "environment_preset";
     private static final String PREF_IMPORTED_AUTOMATION = "imported_automation_manifests";
     private static final String PREF_AUTOMATION_RUN_HISTORY = "automation_run_history_v1";
+    private static final String PREF_AUTOMATION_ENABLEMENT = "automation_instance_enablement_v1";
     private static final int REQUEST_IMPORT_AUTOMATION = 701;
     private static final int REQUEST_EXPORT_AUTOMATION = 702;
     private static final int MAX_MANIFEST_BYTES = 64 * 1024;
@@ -830,6 +831,21 @@ public final class MainActivity extends Activity {
             details.setTextSize(12);
             card.addView(details);
 
+            if (descriptor.removable) {
+                CheckBox enabledForInstance = new CheckBox(this);
+                enabledForInstance.setText("在本实例启用（运行仍需逐次确认）");
+                enabledForInstance.setChecked(descriptor.enabled);
+                enabledForInstance.setOnCheckedChangeListener((button, checked) -> {
+                    setAutomationEnabled(accountIndex, descriptor.id, checked);
+                    title.setText(descriptor.name + "  v" + descriptor.version
+                            + (checked ? "  · 已启用" : "  · 未启用"));
+                    title.setTextColor(checked
+                            ? Color.rgb(31, 117, 63) : Color.rgb(91, 96, 105));
+                    showToast(checked ? "已为本实例启用；运行时仍需确认" : "已为本实例停用");
+                });
+                card.addView(enabledForInstance);
+            }
+
             Button action = makeButton(descriptor.configurable ? "配置现有自动化" : "查看脚本说明",
                     view -> {
                         if (descriptor.configurable) {
@@ -864,6 +880,8 @@ public final class MainActivity extends Activity {
 
     private void showAutomationPackageDetails(int accountIndex,
                                               AutomationPackageDescriptor descriptor) {
+        boolean enabledForInstance = descriptor.removable
+                && isAutomationEnabled(accountIndex, descriptor.id);
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(descriptor.name)
                 .setMessage("脚本 ID：" + descriptor.id
@@ -872,7 +890,8 @@ public final class MainActivity extends Activity {
                         + "\n所需能力：" + descriptor.capabilitySummary()
                         + (descriptor.removable
                         ? "\n\n带有 workflow 的导入清单可在逐次授权后运行固定动作；"
-                        + "不接受任意 JavaScript。"
+                        + "不接受任意 JavaScript。\n本实例状态："
+                        + (enabledForInstance ? "已启用（运行仍需确认）" : "未启用")
                         : "\n\n内置自动化沿用其独立配置与权限边界。"))
                 .setPositiveButton(descriptor.removable ? "导出 .pkauto" : "确定",
                         descriptor.removable ? (dialog, which) -> {
@@ -881,7 +900,7 @@ public final class MainActivity extends Activity {
                         } : null);
         AutomationManifest imported = descriptor.removable
                 ? findImportedAutomation(descriptor.id) : null;
-        if (imported != null && imported.workflow != null) {
+        if (enabledForInstance && imported != null && imported.workflow != null) {
             builder.setNeutralButton("运行自动化流程", (dialog, which) ->
                     confirmReadOnlyWorkflow(accountIndex, imported));
         }
@@ -893,6 +912,10 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmReadOnlyWorkflow(int accountIndex, AutomationManifest manifest) {
+        if (!isAutomationEnabled(accountIndex, manifest.id)) {
+            showToast("请先在自动化中心为当前实例启用该脚本");
+            return;
+        }
         Session session = sessions[accountIndex];
         String currentUrl = session == null ? "" : session.webView.getUrl();
         if (session == null || currentUrl == null || !manifest.supportsUrl(currentUrl)) {
@@ -1202,7 +1225,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("删除脚本清单")
                 .setMessage("确定删除 “" + descriptor.name + "” 的本地清单？\n"
-                        + "当前清单未启用，删除不会修改网页数据。")
+                        + "删除会同时清除它在所有实例的启用状态，但不会修改网页数据。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (dialog, which) -> {
                     removeImportedAutomation(descriptor.id);
@@ -1223,7 +1246,11 @@ public final class MainActivity extends Activity {
                 // Drop invalid entries during cleanup.
             }
         }
-        preferences.edit().putString(PREF_IMPORTED_AUTOMATION, updated.toString()).apply();
+        preferences.edit()
+                .putString(PREF_IMPORTED_AUTOMATION, updated.toString())
+                .putString(PREF_AUTOMATION_ENABLEMENT,
+                        AutomationInstanceEnablement.removeScript(automationEnablementJson(), id))
+                .apply();
     }
 
     private void showAutomationImportError(Throwable error) {
@@ -1249,7 +1276,8 @@ public final class MainActivity extends Activity {
             try {
                 AutomationManifest manifest = AutomationManifest.parse(saved.getString(i));
                 if (manifest.supportsUrl(instanceStartUrl(accountIndex))) {
-                    result.add(manifest.toDescriptor());
+                    result.add(manifest.toDescriptor(
+                            isAutomationEnabled(accountIndex, manifest.id)));
                 }
             } catch (RuntimeException | JSONException ignored) {
                 // Ignore obsolete or damaged entries instead of weakening validation.
@@ -1270,8 +1298,28 @@ public final class MainActivity extends Activity {
             }
         }
         updated.put(imported.canonicalJson);
-        preferences.edit().putString(PREF_IMPORTED_AUTOMATION, updated.toString()).apply();
+        preferences.edit()
+                .putString(PREF_IMPORTED_AUTOMATION, updated.toString())
+                // Importing or replacing a package always returns it to fail-closed state.
+                .putString(PREF_AUTOMATION_ENABLEMENT, AutomationInstanceEnablement.removeScript(
+                        automationEnablementJson(), imported.id))
+                .apply();
         saveStoredAutomationPackage(imported.id, originalPackage);
+    }
+
+    private boolean isAutomationEnabled(int accountIndex, String scriptId) {
+        return AutomationInstanceEnablement.isEnabled(
+                automationEnablementJson(), scriptId, accountIndex);
+    }
+
+    private void setAutomationEnabled(int accountIndex, String scriptId, boolean enabled) {
+        preferences.edit().putString(PREF_AUTOMATION_ENABLEMENT,
+                AutomationInstanceEnablement.setEnabled(
+                        automationEnablementJson(), scriptId, accountIndex, enabled)).apply();
+    }
+
+    private String automationEnablementJson() {
+        return preferences.getString(PREF_AUTOMATION_ENABLEMENT, "{}");
     }
 
     private File storedAutomationPackageFile(String id) {

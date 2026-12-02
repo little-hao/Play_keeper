@@ -90,8 +90,12 @@ final class AutomationManifest {
     }
 
     AutomationPackageDescriptor toDescriptor() {
+        return toDescriptor(false);
+    }
+
+    AutomationPackageDescriptor toDescriptor(boolean enabled) {
         return new AutomationPackageDescriptor(id, name, version,
-                String.join(", ", allowedOrigins), capabilityLabels(), false, false, true);
+                String.join(", ", allowedOrigins), capabilityLabels(), enabled, false, true);
     }
 
     int compareVersion(AutomationManifest other) {

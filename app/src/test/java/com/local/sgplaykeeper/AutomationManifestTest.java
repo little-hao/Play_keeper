@@ -16,6 +16,7 @@ public final class AutomationManifestTest {
         assertFalse(manifest.supportsUrl("http://example.test/path"));
         assertFalse(manifest.supportsUrl("https://sub.example.test/path"));
         assertFalse(manifest.toDescriptor().enabled);
+        assertTrue(manifest.toDescriptor(true).enabled);
     }
 
     @Test public void acceptsControlledInteractionAndRejectsBuiltInNamespace() {

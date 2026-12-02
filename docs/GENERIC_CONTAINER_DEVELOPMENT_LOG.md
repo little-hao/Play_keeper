@@ -258,3 +258,15 @@
 - 版本升为 `2.0.9-rc11-candidate`，versionCode `2000911`，使用历史保留证书签名。
 - APK 大小：`2671198` 字节；SHA-256：`6bcc0ee07fee3fd4f06a5bdaba0e431273b0f755fc98f680926e7f24b1418702`。
 - 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc11-generic-candidate.apk`。
+
+## 2026-12-02 · 步骤 15 · rc12 实例级显式启用
+
+- 导入的通用 workflow 新增按实例持久化的启用开关，自动化中心状态与实际可运行权限保持一致。
+- 未启用脚本无法进入运行确认；即使绕过界面调用也会在执行入口再次校验。
+- 新导入、版本升级或降级后，该脚本在所有实例自动恢复为未启用；删除时同步清理启用状态。
+- 启用不代表自动运行，每次执行仍需用户确认；受控点击和同源导航仍要求已验证发布者签名包。
+- 损坏 JSON、非法脚本 ID 和越界实例索引均按未启用处理，新增长期隔离、单实例停用、删除清理和失败关闭测试。
+- Android Candidate 单元测试 84/84、lint 和 assemble 全部通过；VPS 75/75 测试及依赖审计继续通过。
+- 版本升为 `2.0.9-rc12-candidate`，versionCode `2000912`，使用历史保留证书签名。
+- APK 大小：`2672774` 字节；SHA-256：`0ec92ddfcb6c3eccb5e17ca396866c6ff7a6a27bd09efdf4c2b03859afeccdbf`。
+- 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc12-generic-candidate.apk`。
