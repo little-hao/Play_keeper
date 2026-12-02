@@ -19,8 +19,14 @@ import java.util.Locale;
  */
 final class AutomationRunHistory {
     static final int MAX_ENTRIES = 100;
+    static final String RUNNING = "running";
+    static final String COMPLETED = "completed";
+    static final String FAILED = "failed";
+    static final String INTERRUPTED = "interrupted";
 
     static final class Entry {
+        final String runId;
+        final String status;
         final int accountIndex;
         final String scriptId;
         final String scriptName;
@@ -37,18 +43,34 @@ final class AutomationRunHistory {
         Entry(int accountIndex, String scriptId, String scriptName, String scriptVersion,
               String origin, long startedAt, long finishedAt, boolean passed, String message,
               String failedStepId, int completedStepCount, int totalStepCount) {
+            this("", passed ? COMPLETED : FAILED, accountIndex, scriptId, scriptName,
+                    scriptVersion, origin, startedAt, finishedAt, message, failedStepId,
+                    completedStepCount, totalStepCount);
+        }
+
+        private Entry(String runId, String status, int accountIndex, String scriptId,
+                      String scriptName, String scriptVersion, String origin, long startedAt,
+                      long finishedAt, String message, String failedStepId,
+                      int completedStepCount, int totalStepCount) {
+            this.runId = clean(runId, 80);
+            this.status = validStatus(status) ? status : FAILED;
             this.accountIndex = Math.max(0, accountIndex);
             this.scriptId = clean(scriptId, 80);
             this.scriptName = clean(scriptName, 60);
             this.scriptVersion = clean(scriptVersion, 32);
             this.origin = originOf(origin);
             this.startedAt = Math.max(0L, startedAt);
-            this.finishedAt = Math.max(this.startedAt, finishedAt);
-            this.passed = passed;
+            this.finishedAt = RUNNING.equals(this.status)
+                    ? 0L : Math.max(this.startedAt, finishedAt);
+            this.passed = COMPLETED.equals(this.status);
             this.message = clean(message, 160);
             this.failedStepId = clean(failedStepId, 80);
             this.completedStepCount = Math.max(0, completedStepCount);
             this.totalStepCount = Math.max(this.completedStepCount, totalStepCount);
+        }
+
+        boolean isRunning() {
+            return RUNNING.equals(status);
         }
     }
 
@@ -63,12 +85,17 @@ final class AutomationRunHistory {
                 if (value == null) continue;
                 String scriptId = value.optString("scriptId", "").trim();
                 if (scriptId.isEmpty()) continue;
-                entries.add(new Entry(value.optInt("accountIndex", 0), scriptId,
+                String status = value.optString("status", "");
+                if (!validStatus(status)) {
+                    status = value.optBoolean("passed", false) ? COMPLETED : FAILED;
+                }
+                entries.add(new Entry(value.optString("runId", ""), status,
+                        value.optInt("accountIndex", 0), scriptId,
                         value.optString("scriptName", ""),
                         value.optString("scriptVersion", ""),
                         value.optString("origin", ""),
                         value.optLong("startedAt", 0L), value.optLong("finishedAt", 0L),
-                        value.optBoolean("passed", false), value.optString("message", ""),
+                        value.optString("message", ""),
                         value.optString("failedStepId", ""),
                         value.optInt("completedStepCount", 0),
                         value.optInt("totalStepCount", 0)));
@@ -82,6 +109,44 @@ final class AutomationRunHistory {
     static String append(String source, Entry newest) {
         List<Entry> entries = parse(source);
         entries.add(0, newest);
+        return serialize(entries);
+    }
+
+    static Entry running(String runId, int accountIndex, String scriptId, String scriptName,
+                         String scriptVersion, String origin, long startedAt,
+                         int totalStepCount) {
+        if (runId == null || runId.isBlank()) {
+            throw new IllegalArgumentException("runId 不能为空");
+        }
+        return new Entry(runId, RUNNING, accountIndex, scriptId, scriptName, scriptVersion,
+                origin, startedAt, 0L, "自动化流程正在运行", "", 0, totalStepCount);
+    }
+
+    static String finish(String source, String runId, long finishedAt, boolean passed,
+                         String message, String failedStepId, int completedStepCount) {
+        List<Entry> entries = parse(source);
+        for (int index = 0; index < entries.size(); index++) {
+            Entry entry = entries.get(index);
+            if (!entry.isRunning() || !entry.runId.equals(runId)) continue;
+            entries.set(index, new Entry(entry.runId, passed ? COMPLETED : FAILED,
+                    entry.accountIndex, entry.scriptId, entry.scriptName, entry.scriptVersion,
+                    entry.origin, entry.startedAt, finishedAt, message, failedStepId,
+                    completedStepCount, entry.totalStepCount));
+            break;
+        }
+        return serialize(entries);
+    }
+
+    static String markInterrupted(String source, long recoveredAt) {
+        List<Entry> entries = parse(source);
+        for (int index = 0; index < entries.size(); index++) {
+            Entry entry = entries.get(index);
+            if (!entry.isRunning()) continue;
+            entries.set(index, new Entry(entry.runId, INTERRUPTED, entry.accountIndex,
+                    entry.scriptId, entry.scriptName, entry.scriptVersion, entry.origin,
+                    entry.startedAt, recoveredAt, "APP上次退出前流程未完成，已标记为异常中断",
+                    entry.failedStepId, entry.completedStepCount, entry.totalStepCount));
+        }
         return serialize(entries);
     }
 
@@ -121,6 +186,8 @@ final class AutomationRunHistory {
             Entry entry = entries.get(index);
             try {
                 JSONObject value = new JSONObject();
+                value.put("runId", entry.runId);
+                value.put("status", entry.status);
                 value.put("accountIndex", entry.accountIndex);
                 value.put("scriptId", entry.scriptId);
                 value.put("scriptName", entry.scriptName);
@@ -145,5 +212,10 @@ final class AutomationRunHistory {
         String text = value == null ? ""
                 : value.replace('\n', ' ').replace('\r', ' ').trim();
         return text.length() <= limit ? text : text.substring(0, limit);
+    }
+
+    private static boolean validStatus(String status) {
+        return RUNNING.equals(status) || COMPLETED.equals(status)
+                || FAILED.equals(status) || INTERRUPTED.equals(status);
     }
 }

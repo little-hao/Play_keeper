@@ -40,6 +40,6 @@ jobs:
           path: app/build/reports/
       - uses: actions/upload-artifact@v7
         with:
-          name: play-keeper-v2.0.9-rc12-generic-candidate
+          name: play-keeper-v2.0.9-rc13-generic-candidate
           path: app/build/outputs/apk/candidate/*.apk
           if-no-files-found: error

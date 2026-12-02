@@ -15,9 +15,9 @@ android {
         applicationId 'com.local.sgplaykeeper'
         minSdk 26
         targetSdk 35
-        // Generic candidate adds explicit per-instance workflow enablement.
-        versionCode 2000912
-        versionName '2.0.9-rc12'
+        // Generic candidate records and recovers interrupted workflow runs.
+        versionCode 2000913
+        versionName '2.0.9-rc13'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
@@ -90,7 +90,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2000912)
+            output.versionCode.set(2000913)
         }
     }
 }

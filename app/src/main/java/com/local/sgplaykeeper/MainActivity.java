@@ -83,6 +83,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final String START_URL = "http://sgplay.cc/home.html#/";
@@ -224,6 +225,7 @@ public final class MainActivity extends Activity {
         configureWindowForEdgeToEdge();
 
         preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        recoverInterruptedAutomationRuns();
         activeAccount = savedInstanceState != null
                 ? savedInstanceState.getInt(PREF_ACTIVE_ACCOUNT, 0)
                 : preferences.getInt(PREF_ACTIVE_ACCOUNT, 0);
@@ -951,6 +953,7 @@ public final class MainActivity extends Activity {
         }
         final long startedAt = System.currentTimeMillis();
         final String runOrigin = AutomationRunHistory.originOf(session.webView.getUrl());
+        final String runId = UUID.randomUUID().toString();
         final ReadOnlyWorkflowRunner[] holder = new ReadOnlyWorkflowRunner[1];
         ReadOnlyWorkflowRunner runner = new ReadOnlyWorkflowRunner(manifest,
                 new ReadOnlyWorkflowRunner.Bridge() {
@@ -977,7 +980,7 @@ public final class MainActivity extends Activity {
             }
         }, result -> {
             if (activeReadOnlyWorkflow != holder[0]) return;
-            recordAutomationRun(session.index, manifest, runOrigin, startedAt, result);
+            finishAutomationRun(runId, result);
             activeReadOnlyWorkflow = null;
             activeReadOnlyWorkflowSession = null;
             if (readOnlyWorkflowDialog != null) {
@@ -989,6 +992,7 @@ public final class MainActivity extends Activity {
         holder[0] = runner;
         activeReadOnlyWorkflow = runner;
         activeReadOnlyWorkflowSession = session;
+        recordAutomationRunStart(runId, session.index, manifest, runOrigin, startedAt);
         runner.start();
         if (activeReadOnlyWorkflow == runner) {
             readOnlyWorkflowDialog = new AlertDialog.Builder(this)
@@ -1023,21 +1027,37 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    private void recordAutomationRun(int accountIndex, AutomationManifest manifest, String origin,
-                                     long startedAt, ReadOnlyWorkflowRunner.Result result) {
+    private void recordAutomationRunStart(String runId, int accountIndex,
+                                          AutomationManifest manifest, String origin,
+                                          long startedAt) {
+        AutomationRunHistory.Entry entry = AutomationRunHistory.running(runId, accountIndex,
+                manifest.id, manifest.name, manifest.version, origin, startedAt,
+                manifest.workflow == null ? 0 : manifest.workflow.steps.size());
+        String source = preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]");
+        preferences.edit().putString(PREF_AUTOMATION_RUN_HISTORY,
+                AutomationRunHistory.append(source, entry)).commit();
+    }
+
+    private void finishAutomationRun(String runId, ReadOnlyWorkflowRunner.Result result) {
         String failedStepId = "";
         int completedSteps = 0;
         for (ReadOnlyWorkflowRunner.StepResult step : result.steps) {
             if (step.passed) completedSteps++;
             else if (failedStepId.isEmpty()) failedStepId = step.id;
         }
-        AutomationRunHistory.Entry entry = new AutomationRunHistory.Entry(accountIndex,
-                manifest.id, manifest.name, manifest.version, origin, startedAt,
-                System.currentTimeMillis(), result.passed, result.message, failedStepId,
-                completedSteps, manifest.workflow == null ? 0 : manifest.workflow.steps.size());
         String source = preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]");
         preferences.edit().putString(PREF_AUTOMATION_RUN_HISTORY,
-                AutomationRunHistory.append(source, entry)).apply();
+                AutomationRunHistory.finish(source, runId, System.currentTimeMillis(),
+                        result.passed, result.message, failedStepId, completedSteps)).apply();
+    }
+
+    private void recoverInterruptedAutomationRuns() {
+        String source = preferences.getString(PREF_AUTOMATION_RUN_HISTORY, "[]");
+        String recovered = AutomationRunHistory.markInterrupted(source,
+                System.currentTimeMillis());
+        if (!recovered.equals(source)) {
+            preferences.edit().putString(PREF_AUTOMATION_RUN_HISTORY, recovered).commit();
+        }
     }
 
     private List<AutomationRunHistory.Entry> automationRunHistory(int accountIndex) {
@@ -1053,15 +1073,25 @@ public final class MainActivity extends Activity {
         } else {
             SimpleDateFormat format = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault());
             for (AutomationRunHistory.Entry entry : entries) {
-                long durationMs = Math.max(0L, entry.finishedAt - entry.startedAt);
-                details.append(entry.passed ? "✓ " : "✗ ")
-                        .append(format.format(new Date(entry.finishedAt)))
+                long displayAt = entry.finishedAt > 0L ? entry.finishedAt : entry.startedAt;
+                long durationEnd = entry.finishedAt > 0L
+                        ? entry.finishedAt : System.currentTimeMillis();
+                long durationMs = Math.max(0L, durationEnd - entry.startedAt);
+                String symbol = entry.isRunning() ? "▶ "
+                        : AutomationRunHistory.INTERRUPTED.equals(entry.status) ? "! "
+                        : entry.passed ? "✓ " : "✗ ";
+                details.append(symbol)
+                        .append(format.format(new Date(displayAt)))
                         .append(" · ").append(entry.scriptName)
                         .append(" v").append(entry.scriptVersion)
                         .append("\n").append(entry.origin.isEmpty() ? "来源未记录" : entry.origin)
                         .append(" · ").append(entry.completedStepCount).append("/")
                         .append(entry.totalStepCount).append(" 步 · ")
                         .append(durationMs / 1000d).append(" 秒");
+                if (entry.isRunning()) details.append("\n状态：运行中");
+                else if (AutomationRunHistory.INTERRUPTED.equals(entry.status)) {
+                    details.append("\n状态：APP异常中断");
+                }
                 if (!entry.failedStepId.isEmpty()) {
                     details.append("\n失败步骤：").append(entry.failedStepId);
                 }

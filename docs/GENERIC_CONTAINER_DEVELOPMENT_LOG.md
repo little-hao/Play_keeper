@@ -270,3 +270,15 @@
 - 版本升为 `2.0.9-rc12-candidate`，versionCode `2000912`，使用历史保留证书签名。
 - APK 大小：`2672774` 字节；SHA-256：`0ec92ddfcb6c3eccb5e17ca396866c6ff7a6a27bd09efdf4c2b03859afeccdbf`。
 - 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc12-generic-candidate.apk`。
+
+## 2026-12-02 · 步骤 16 · rc13 中断可追溯运行历史
+
+- workflow 获得运行 ID，在执行前同步持久化“运行中”记录，结束时按运行 ID 原位更新，不产生重复历史。
+- APP 进程异常终止、崩溃或被系统回收后，下一次启动会将遗留运行标记为“异常中断”并保存恢复时间。
+- 正常取消、Activity 关闭和超时仍通过运行器回调记录为普通失败，不会被误报为进程中断。
+- 历史界面区分运行中、成功、失败和异常中断；隐私边界仍不保存 DOM、表单、Cookie 或完整 URL。
+- 兼容 rc11/rc12 的无状态旧历史格式，新增长运行原位完成与进程恢复测试。
+- Android Candidate 单元测试 86/86、lint 和 assemble 全部通过；VPS 75/75 测试及依赖审计继续通过。
+- 版本升为 `2.0.9-rc13-candidate`，versionCode `2000913`，使用历史保留证书签名。
+- APK 大小：`2674002` 字节；SHA-256：`f33d7305f8f43f1bc803435be770acc69f214d1ef5580790f36b188d2aecd4ba`。
+- 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc13-generic-candidate.apk`。

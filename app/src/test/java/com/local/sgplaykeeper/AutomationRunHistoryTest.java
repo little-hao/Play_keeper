@@ -58,6 +58,38 @@ public final class AutomationRunHistoryTest {
         assertEquals("recovered", AutomationRunHistory.parse(repaired).get(0).scriptId);
     }
 
+    @Test public void runningEntryIsCompletedInPlace() {
+        AutomationRunHistory.Entry running = AutomationRunHistory.running("run-1", 3,
+                "io.example.workflow", "Example", "1.0.0",
+                "https://example.test/path?secret=yes", 100L, 4);
+        String stored = AutomationRunHistory.append("[]", running);
+        assertTrue(AutomationRunHistory.parse(stored).get(0).isRunning());
+
+        stored = AutomationRunHistory.finish(stored, "run-1", 350L, true,
+                "completed", "", 4);
+        AutomationRunHistory.Entry completed = AutomationRunHistory.parse(stored).get(0);
+        assertEquals(AutomationRunHistory.COMPLETED, completed.status);
+        assertTrue(completed.passed);
+        assertEquals(350L, completed.finishedAt);
+        assertEquals(4, completed.completedStepCount);
+        assertEquals("https://example.test", completed.origin);
+    }
+
+    @Test public void unfinishedRunBecomesInterruptedAfterProcessRestart() {
+        String stored = AutomationRunHistory.append("[]",
+                entry(0, "finished", "https://one.test", 1, true));
+        stored = AutomationRunHistory.append(stored, AutomationRunHistory.running("run-2", 1,
+                "io.example.workflow", "Example", "1.0.0",
+                "https://two.test/path", 500L, 3));
+
+        List<AutomationRunHistory.Entry> recovered = AutomationRunHistory.parse(
+                AutomationRunHistory.markInterrupted(stored, 900L));
+        assertEquals(AutomationRunHistory.INTERRUPTED, recovered.get(0).status);
+        assertEquals(900L, recovered.get(0).finishedAt);
+        assertFalse(recovered.get(0).passed);
+        assertEquals(AutomationRunHistory.COMPLETED, recovered.get(1).status);
+    }
+
     private static AutomationRunHistory.Entry entry(int accountIndex, String id, String url,
                                                      long sequence, boolean passed) {
         return new AutomationRunHistory.Entry(accountIndex, id, "Example", "1.0.0", url,

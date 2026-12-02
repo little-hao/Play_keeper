@@ -4,7 +4,7 @@
 
 - 分支：`codex/generic-container-v2.0.9-sync`
 - 基线：通用容器 rc9 合并 `codex/v2.0.9-api-observation`
-- Android 测试版本：`2.0.9-rc12-candidate`
+- Android 测试版本：`2.0.9-rc13-candidate`
 - applicationId：`com.local.sgplaykeeper.candidate`
 - versionCode：`2000910`
 - 逐步实现记录：`docs/GENERIC_CONTAINER_DEVELOPMENT_LOG.md`
@@ -33,6 +33,7 @@ git switch codex/generic-container-v2.0.9-sync
 - 合并 v2.0.9 的日常任务后置验证、副本启动证据和挂机辅助只读 API 观察，不改变通用 workflow 的权限边界。
 - 通用 workflow 按实例保留最多 100 条本地运行历史，可查看结果、步骤进度和失败步骤并单独清空；历史不保存网页正文、表单值、Cookie 或完整 URL。
 - 导入的 workflow 具备按实例持久化的显式启用状态；导入或更新后默认未启用，启用后每次运行仍需再次确认。
+- workflow 启动时立即持久化运行记录；APP 进程异常退出后，下一次启动会将遗留运行标记为异常中断。
 
 ## 当前边界
 
@@ -85,3 +86,5 @@ rc10 v2.0.9 同步 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-cand
 rc11 本地运行历史 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc11-generic-candidate.apk`；SHA-256：`6bcc0ee07fee3fd4f06a5bdaba0e431273b0f755fc98f680926e7f24b1418702`。
 
 rc12 实例级启用状态 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc12-generic-candidate.apk`；SHA-256：`0ec92ddfcb6c3eccb5e17ca396866c6ff7a6a27bd09efdf4c2b03859afeccdbf`。
+
+rc13 中断可追溯历史 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc13-generic-candidate.apk`；SHA-256：`f33d7305f8f43f1bc803435be770acc69f214d1ef5580790f36b188d2aecd4ba`。
