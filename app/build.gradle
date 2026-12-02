@@ -15,9 +15,9 @@ android {
         applicationId 'com.local.sgplaykeeper'
         minSdk 26
         targetSdk 35
-        // Android-only evidence and world-boss verification update; Relay stays on rc2.
+        // Formal Android release promoted from the verified v2.0.9-rc3 candidate.
         versionCode 2000903
-        versionName '2.0.9-rc3'
+        versionName '2.0.9'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
