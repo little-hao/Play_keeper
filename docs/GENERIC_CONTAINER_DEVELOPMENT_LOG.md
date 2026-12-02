@@ -236,3 +236,14 @@
 - Android Candidate 单元测试、lint 和 assemble 通过；VPS 72 项测试通过，npm audit 无漏洞。
 - APK 大小：`2655266` 字节；SHA-256：`b160d310b808b59b3a0e4951e90b529e4efa6761fcc7e2fe0c8f9e9969caf26f`。
 - 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.8-rc9-generic-candidate.apk`。
+
+## 2026-12-02 · 步骤 13 · rc10 同步 v2.0.9 通用基线
+
+- 将通用容器 rc9 与 `codex/v2.0.9-api-observation` 已提交进度合并，保留独立 WebView Profile、自定义首页、`.pkauto` 签名验证和受控交互引擎。
+- 新增 16 实例环境，工具栏展开按钮支持安全区内拖动并记住位置。
+- 合并 v2.0.9 的日常任务验证、副本启动证据和挂机辅助只读 API 观察，未放宽通用 workflow 的点击、导航或后台执行权限。
+- 升级 `ws` 至 `8.23.1` 修复依赖审计中的高危拒绝服务漏洞。
+- Android Candidate 单元测试、lint 和 assemble 通过；VPS 75/75 测试通过，`npm audit` 为 0 漏洞。
+- 版本升为 `2.0.9-rc10-candidate`，versionCode `2000910`，使用历史保留证书签名。
+- APK 大小：`2667634` 字节；SHA-256：`179e4fd12e6f2745a8ad4021bdf9cacde500486da2365a6242f6b49b7c36d82a`。
+- 共享测试包：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-candidate.apk`。

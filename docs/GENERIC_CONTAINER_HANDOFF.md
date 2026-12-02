@@ -2,18 +2,18 @@
 
 ## 开发分支
 
-- 分支：`codex/generic-container-mvp-v1`
-- 基线：`codex/v2.0.8-rc2`，提交 `4e4e16e592e4db5e854c844c189d1d92026da39c`
-- Android 测试版本：`2.0.8-rc9-candidate`
+- 分支：`codex/generic-container-v2.0.9-sync`
+- 基线：通用容器 rc9 合并 `codex/v2.0.9-api-observation`
+- Android 测试版本：`2.0.9-rc10-candidate`
 - applicationId：`com.local.sgplaykeeper.candidate`
-- versionCode：`2000809`
+- versionCode：`2000910`
 - 逐步实现记录：`docs/GENERIC_CONTAINER_DEVELOPMENT_LOG.md`
 
 Windows 或其他 Codex 环境继续开发时：
 
 ```bash
 git fetch origin
-git switch codex/generic-container-mvp-v1
+git switch codex/generic-container-v2.0.9-sync
 ```
 
 ## 当前已实现
@@ -21,7 +21,7 @@ git switch codex/generic-container-mvp-v1
 - 每实例 AndroidX WebKit Profile；Cookie、DOM Storage、IndexedDB、Service Worker 数据与缓存按 Profile 分区。
 - 实例级 HTTP/HTTPS 首页与精确 origin 导航限制；HTTP 默认关闭，需逐实例明确允许。
 - 最小权限 WebView 默认值：拒绝相机、麦克风、MIDI、受保护媒体和地理位置，关闭第三方 Cookie、混合内容与文件访问。
-- 省电、均衡、高性能环境分别驻留 2、4、8 个 WebView，兼容旧高性能设置并支持 renderer 异常自动降级。
+- 省电、均衡、高性能、16实例环境分别驻留 2、4、8、16 个 WebView，兼容旧高性能设置并支持 renderer 异常自动降级。
 - 顶部“账号/脚本”入口改为“实例/自动化”。
 - 自动化中心展示 SGPlay 内置适配器与通用只读示例的来源和能力；原 SGPlay 配置与执行流程保持可用。
 - URL 策略、环境迁移、自动化清单和热路径性能测试。
@@ -29,6 +29,8 @@ git switch codex/generic-container-mvp-v1
 - 导入的 workflow 可由用户逐次授权，在当前 WebView 页面运行固定受控动作并显示结构化结果。只有已验证发布者签名的包可声明点击或同源导航。
 - workflow 支持用户取消、2 分钟整轮超时、授权来源检查与 WebView/Activity 销毁清理，迟到回调不会再推进。
 - 当前实例可通过“网址”直接配置自定义首页；顶部两行工具可收起并记住状态。
+- 收起后的“展开工具”支持在安全区内拖动并持久化位置。
+- 合并 v2.0.9 的日常任务后置验证、副本启动证据和挂机辅助只读 API 观察，不改变通用 workflow 的权限边界。
 
 ## 当前边界
 
@@ -61,7 +63,7 @@ Candidate 必须使用历史保留 keystore 才能覆盖已安装版本：
 
 私钥不在 Git 中。通过加密渠道获取后放到 `signing/debug.keystore`，构建前核对哈希，构建完成后按本地密钥管理要求处理。不要生成同名新密钥代替。
 
-本轮验证结果：Android Candidate 单元测试、lint 和 assemble 通过；VPS 72 项测试全部通过。
+本轮验证结果：Android Candidate 单元测试、lint 和 assemble 通过；VPS 75 项测试全部通过，`npm audit` 为 0 漏洞。
 
 历史 keystore 和证书指纹均与上述记录一致。rc5 继续使用同一 Candidate 包名与证书，可覆盖 versionCode 更低的 Candidate；私钥仍不纳入 Git。
 共享 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc5-generic-candidate.apk`；SHA-256：`82e539e999c704562c5cbc40f456f27cb434ea333d8f4408eb7ff51afd29c81a`。
@@ -75,3 +77,5 @@ rc7 自动化包 v1 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc7-generic-cand
 rc8 发布者签名基础 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc8-generic-candidate.apk`；SHA-256：`0a025d38ecb0e39e3d30654c03a58ca303984c742cba5700afe7f0db1e94d1bc`。
 
 rc9 受控交互引擎 APK：`dist/PlayKeeper-Android10Plus-v2.0.8-rc9-generic-candidate.apk`；SHA-256：`b160d310b808b59b3a0e4951e90b529e4efa6761fcc7e2fe0c8f9e9969caf26f`。
+
+rc10 v2.0.9 同步 APK：`dist/PlayKeeper-Android10Plus-v2.0.9-rc10-generic-candidate.apk`；SHA-256：`179e4fd12e6f2745a8ad4021bdf9cacde500486da2365a6242f6b49b7c36d82a`。

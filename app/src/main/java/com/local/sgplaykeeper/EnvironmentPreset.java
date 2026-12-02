@@ -3,7 +3,8 @@ package com.local.sgplaykeeper;
 enum EnvironmentPreset {
     POWER_SAVER("power_saver", "省电", 2),
     BALANCED("balanced", "均衡（推荐）", 4),
-    HIGH_PERFORMANCE("high_performance", "高性能", 8);
+    HIGH_PERFORMANCE("high_performance", "高性能", 8),
+    MAXIMUM("maximum", "16实例", 16);
 
     final String id;
     final String label;

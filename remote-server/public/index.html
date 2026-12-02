@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b0d12">
   <title>Play Keeper 远程控制</title>
-  <link rel="stylesheet" href="/styles.css?v=2.0.8-rc2">
+  <link rel="stylesheet" href="/styles.css?v=2.0.9-rc2">
 </head>
 <body>
   <main class="shell">
@@ -96,7 +96,7 @@
         <div class="plan-settings">
           <label>装备转移循环模板
             <select id="planRoutePreset">
-              <option value="default">完整默认循环（8个账号）</option>
+              <option value="default">已分配账号完整循环（最多16个）</option>
               <option value="custom">自定义循环</option>
             </select>
           </label>
@@ -382,9 +382,11 @@
             <button class="run-tower-battle secondary">通天塔自动战斗</button>
             <button class="run-daily-tasks secondary">一键接受日常任务</button>
             <button class="run-completed-tasks secondary">领取完成任务奖励</button>
+            <button class="run-api-observation secondary">只读接口观察</button>
             <button class="run-prestige secondary">检查威望道具</button>
             <button class="run-inventory secondary">刷新背包监控</button>
           </div>
+          <p class="api-observation-status automation-help">接口观察尚未运行；仅读取当前账号状态，不会切换页面或执行游戏操作。</p>
           <p class="automation-help">每30分钟检查战斗统计；长时间不增加时在账号按钮上标记掉线。</p>
         </fieldset>
       </details>
@@ -401,6 +403,6 @@
       <div id="selectOptions" class="select-options" role="radiogroup"></div>
     </section>
   </div>
-  <script type="module" src="/app.js?v=2.0.8-rc2"></script>
+  <script type="module" src="/app.js?v=2.0.9-rc2"></script>
 </body>
 </html>

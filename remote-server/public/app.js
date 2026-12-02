@@ -1202,7 +1202,7 @@ function renderGlobalDailyMonitor() {
     String(right.account.label), undefined, { numeric: true }));
   if (!entries.length) {
     const empty = document.createElement("p");
-    empty.textContent = "等待两台设备上报八个账号状态。";
+    empty.textContent = "等待已分配设备上报账号状态（最多16个）。";
     elements.globalDailyMonitor.append(empty);
     return;
   }
@@ -1320,9 +1320,11 @@ function renderDevices() {
     const runState = app.blackScreen
       ? "前台常亮 · 黑色遮罩已开启"
       : "前台常亮 · 页面可见";
-    const performance = app.accountPerformanceMode === "high_performance"
-      ? `高性能${app.maxConcurrentAccounts || 8}账号`
-      : `标准${app.maxConcurrentAccounts || 4}账号`;
+    const environmentLabels = {
+      power_saver: "省电", balanced: "均衡", high_performance: "高性能", maximum: "16实例"
+    };
+    const performance = `${environmentLabels[app.environmentPreset] || "兼容"}`
+      + `环境 · 同时驻留${app.maxConcurrentAccounts || 4}个实例`;
     const memory = Number.isFinite(Number(app.availableMemoryMb))
       ? `可用内存 ${Math.round(Number(app.availableMemoryMb))} MB${app.lowMemory ? " · 系统低内存" : ""}` : "";
     card.querySelector(".device-note").textContent = [runState,
@@ -1333,7 +1335,7 @@ function renderDevices() {
     for (const account of [...accounts].sort((left, right) =>
       Number(left?.index ?? 0) - Number(right?.index ?? 0))) {
       const index = Number(account?.index);
-      if (!Number.isInteger(index) || index < 0 || index > 7) continue;
+      if (!Number.isInteger(index) || index < 0 || index > 15) continue;
       const button = document.createElement("button");
       const monitor = account.automation ?? {};
       const isOffline = monitor.monitorStatus === "offline";
@@ -1559,6 +1561,25 @@ function renderDevices() {
     card.querySelector(".automation-status").textContent = automation.busy
       ? `运行中 · ${automation.lastMessage || "正在执行"}`
       : (automation.lastMessage || "尚未运行");
+    const apiObservation = automation.apiObservation && typeof automation.apiObservation === "object"
+      ? automation.apiObservation : {};
+    const apiObservationStatus = card.querySelector(".api-observation-status");
+    if (apiObservation.running === true) {
+      apiObservationStatus.textContent = `接口观察运行中 · ${apiObservation.message || "正在读取"}`;
+    } else if (["ok", "partial"].includes(apiObservation.status)) {
+      const pieces = [
+        `地图 ${Number(apiObservation.mapCount) >= 0 ? apiObservation.mapCount : "--"}`,
+        `已接任务 ${Number(apiObservation.acceptedTaskCount) >= 0 ? apiObservation.acceptedTaskCount : "--"}`,
+        `可完成 ${Number(apiObservation.completableTaskCount) >= 0 ? apiObservation.completableTaskCount : "--"}`,
+        `可接 ${Number(apiObservation.availableTaskCount) >= 0 ? apiObservation.availableTaskCount : "--"}`,
+        `背包 ${Number(apiObservation.bagItemKinds) >= 0 ? `${apiObservation.bagItemKinds}类` : "--"}`,
+        apiObservation.recommendedSkillName ? `建议技能 ${apiObservation.recommendedSkillName}` : ""
+      ].filter(Boolean);
+      apiObservationStatus.textContent = `${apiObservation.status === "ok" ? "接口观察完成" : "接口观察部分完成"}`
+        + ` · ${pieces.join(" · ")} · ${formatDateTime(apiObservation.completedAt)}`;
+    } else if (apiObservation.status === "error") {
+      apiObservationStatus.textContent = `接口观察失败 · ${apiObservation.message || "请确认该账号已登录挂机辅助"}`;
+    }
     const confirmation = card.querySelector(".automation-confirmation");
     if (automation.awaitingConfirmation === true) {
       confirmation.classList.remove("hidden");
@@ -1722,6 +1743,10 @@ function renderDevices() {
     card.querySelector(".run-completed-tasks").addEventListener("click", () => {
       sendCommand(device.deviceId, "run_completed_tasks", { accountIndex: activeAccountIndex });
       addLog(`${accountLabel(accounts, activeAccountIndex)} 已开始单独领取完成任务奖励`);
+    });
+    card.querySelector(".run-api-observation").addEventListener("click", () => {
+      sendCommand(device.deviceId, "run_api_observation", { accountIndex: activeAccountIndex });
+      addLog(`${accountLabel(accounts, activeAccountIndex)} 已开始只读接口观察`);
     });
     card.querySelector(".run-prestige").addEventListener("click", () => {
       if (saveAutomation()) sendCommand(device.deviceId, "run_prestige_items", { accountIndex: activeAccountIndex });

@@ -1,6 +1,6 @@
 {
   "name": "play-keeper-relay",
-  "version": "2.0.8-rc2",
+  "version": "2.0.9-rc2",
   "private": true,
   "type": "module",
   "description": "Play Keeper encrypted WebSocket relay and iPhone web dashboard",
@@ -13,6 +13,6 @@
   },
   "dependencies": {
     "nodemailer": "^10.6.1",
-    "ws": "8.22.0"
+    "ws": "^8.23.1"
   }
 }

@@ -26,6 +26,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -89,8 +90,10 @@ public final class MainActivity extends Activity {
     private static final String PREF_DESKTOP_PREFIX = "desktop_mode_";
     private static final String PREF_LAST_URL_PREFIX = "last_url_";
     private static final String PREF_START_URL_PREFIX = "start_url_";
-    private static final String PREF_TOOLBAR_COLLAPSED = "toolbar_collapsed";
     private static final String PREF_ALLOW_HTTP_PREFIX = "allow_insecure_http_";
+    private static final String PREF_TOOLBAR_COLLAPSED = "toolbar_collapsed";
+    private static final String PREF_EXPAND_X_RATIO = "expand_button_x_ratio";
+    private static final String PREF_EXPAND_Y_RATIO = "expand_button_y_ratio";
     private static final String PREF_ACCOUNT_OPENED_PREFIX = "account_opened_";
     private static final String PREF_LANDSCAPE_PREFIX = "landscape_mode_";
     private static final String PREF_ACCOUNT_LABEL_PREFIX = "account_label_";
@@ -107,7 +110,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_AUTOMATION = 702;
     private static final int MAX_MANIFEST_BYTES = 64 * 1024;
     private static final int LEGACY_ACCOUNT_COUNT = 4;
-    private static final int MAX_ACCOUNTS = 8;
+    private static final int MAX_ACCOUNTS = 16;
     private static final long PAGE_LOAD_TIMEOUT_MS = 60_000L;
     private static final long[] RETRY_DELAYS_MS = {3_000L, 10_000L, 30_000L, 60_000L};
     private static final String DESKTOP_USER_AGENT =
@@ -205,6 +208,10 @@ public final class MainActivity extends Activity {
     private long lastBackPressedAt;
     private int automationImportAccount = -1;
     private AutomationManifest automationExportManifest;
+    private int safeInsetLeft;
+    private int safeInsetTop;
+    private int safeInsetRight;
+    private int safeInsetBottom;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -267,13 +274,15 @@ public final class MainActivity extends Activity {
 
         toolbarHost = new LinearLayout(this);
         toolbarHost.setOrientation(LinearLayout.VERTICAL);
-        toolbarHost.setBackgroundColor(Color.rgb(18, 20, 23));
+        toolbarHost.setBackground(toolbarBackground());
+        toolbarHost.setPadding(dp(2), dp(2), dp(2), dp(2));
+        toolbarHost.setElevation(dp(3));
         pageColumn.addView(toolbarHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
 
         for (int i = 0; i < MAX_ACCOUNTS; i++) {
             final int accountIndex = i;
-            accountButtons[i] = makeButton("实例" + (i + 1),
+            accountButtons[i] = makeToolbarButton("实例" + (i + 1),
                     view -> selectAccount(accountIndex, true));
             accountButtons[i].setOnLongClickListener(view -> {
                 showAccountNameDialog(accountIndex);
@@ -281,18 +290,22 @@ public final class MainActivity extends Activity {
             });
         }
 
-        blackButton = makeButton("黑屏", view -> enterBlackMode());
-        homeButton = makeButton("首页", view -> loadHome());
-        refreshButton = makeButton("刷新", view -> manualReload());
-        desktopButton = makeButton("桌面", view -> toggleDesktopMode());
-        orientationButton = makeButton("横屏", view -> toggleOrientation());
-        batteryButton = makeButton("电量 --", view -> showBatteryDetails());
-        remoteButton = makeButton("远程", view -> showRemoteSettings());
-        automationButton = makeButton("自动化", view -> showAutomationHub(activeAccount));
-        accountsButton = makeButton("实例", view -> showAccountManagement());
-        urlButton = makeButton("网址", view -> showAccountNameDialog(activeAccount));
-        collapseToolbarButton = makeButton("收起", view -> setToolbarCollapsed(true));
-        expandToolbarButton = makeButton("展开工具", view -> setToolbarCollapsed(false));
+        blackButton = makeToolbarButton("黑屏", view -> enterBlackMode());
+        homeButton = makeToolbarButton("首页", view -> loadHome());
+        refreshButton = makeToolbarButton("刷新", view -> manualReload());
+        desktopButton = makeToolbarButton("桌面", view -> toggleDesktopMode());
+        orientationButton = makeToolbarButton("横屏", view -> toggleOrientation());
+        batteryButton = makeToolbarButton("电量 --", view -> showBatteryDetails());
+        remoteButton = makeToolbarButton("远程", view -> showRemoteSettings());
+        automationButton = makeToolbarButton("自动化", view -> showAutomationHub(activeAccount));
+        accountsButton = makeToolbarButton("实例", view -> showAccountManagement());
+        urlButton = makeToolbarButton("网址", view -> showAccountNameDialog(activeAccount));
+        collapseToolbarButton = makeToolbarButton("收起", view -> setToolbarCollapsed(true));
+        expandToolbarButton = makeToolbarButton("展开工具", view -> setToolbarCollapsed(false));
+        expandToolbarButton.setBackground(floatingButtonBackground());
+        expandToolbarButton.setContentDescription("展开工具；可拖动调整位置");
+        expandToolbarButton.setTooltipText("拖动调整位置，点击展开工具栏");
+        expandToolbarButton.setOnTouchListener(new DraggableExpandTouchListener());
         rebuildToolbar();
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -323,8 +336,7 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         FrameLayout.LayoutParams expandParams = new FrameLayout.LayoutParams(
-                dp(88), dp(36), Gravity.TOP | Gravity.END);
-        expandParams.setMargins(0, dp(4), dp(4), 0);
+                dp(104), dp(44), Gravity.TOP | Gravity.START);
         root.addView(expandToolbarButton, expandParams);
         applyToolbarVisibility();
 
@@ -346,24 +358,17 @@ public final class MainActivity extends Activity {
                 right = windowInsets.getSystemWindowInsetRight();
                 bottom = windowInsets.getSystemWindowInsetBottom();
             }
+            safeInsetLeft = left;
+            safeInsetTop = top;
+            safeInsetRight = right;
+            safeInsetBottom = bottom;
             pageColumn.setPadding(left, top, right, bottom);
-            FrameLayout.LayoutParams expandLayout =
-                    (FrameLayout.LayoutParams) expandToolbarButton.getLayoutParams();
-            expandLayout.topMargin = top + dp(4);
-            expandLayout.rightMargin = right + dp(4);
-            expandToolbarButton.setLayoutParams(expandLayout);
+            root.post(this::restoreExpandButtonPosition);
             return windowInsets;
         });
 
         setContentView(root);
         root.requestApplyInsets();
-    }
-
-    private LinearLayout.LayoutParams weightedButtonParams(float weight) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, weight);
-        params.setMargins(dp(1), dp(2), dp(1), dp(2));
-        return params;
     }
 
     private void rebuildToolbar() {
@@ -388,33 +393,51 @@ public final class MainActivity extends Activity {
 
         HorizontalScrollView accountScroller = new HorizontalScrollView(this);
         accountScroller.setHorizontalScrollBarEnabled(false);
+        accountScroller.setFillViewport(true);
+        accountScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout accountRow = makeToolbarRow();
         int configured = configuredAccountCount();
         for (int i = 0; i < configured; i++) {
-            accountRow.addView(accountButtons[i], new LinearLayout.LayoutParams(dp(92), dp(38)));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(100), dp(42));
+            params.setMargins(dp(2), dp(1), dp(2), dp(1));
+            accountRow.addView(accountButtons[i], params);
         }
         accountScroller.addView(accountRow, new HorizontalScrollView.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+
+        HorizontalScrollView actionScroller = new HorizontalScrollView(this);
+        actionScroller.setHorizontalScrollBarEnabled(false);
+        actionScroller.setFillViewport(true);
+        actionScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout actionRow = makeToolbarRow();
-        actionRow.addView(blackButton, weightedButtonParams(1f));
-        actionRow.addView(homeButton, weightedButtonParams(1f));
-        actionRow.addView(refreshButton, weightedButtonParams(1f));
-        actionRow.addView(orientationButton, weightedButtonParams(1f));
-        actionRow.addView(batteryButton, weightedButtonParams(1.15f));
-        actionRow.addView(remoteButton, weightedButtonParams(1f));
-        actionRow.addView(automationButton, weightedButtonParams(1f));
-        actionRow.addView(urlButton, weightedButtonParams(1f));
-        actionRow.addView(accountsButton, weightedButtonParams(1f));
-        actionRow.addView(collapseToolbarButton, weightedButtonParams(1f));
+        int screenWidthDp = getResources().getConfiguration().screenWidthDp;
+        int actionWidthDp = Math.max(72, Math.min(108, (screenWidthDp - 12) / 10));
+        addToolbarAction(actionRow, blackButton, actionWidthDp);
+        addToolbarAction(actionRow, homeButton, actionWidthDp);
+        addToolbarAction(actionRow, refreshButton, actionWidthDp);
+        addToolbarAction(actionRow, orientationButton, actionWidthDp);
+        addToolbarAction(actionRow, batteryButton, Math.max(82, actionWidthDp));
+        addToolbarAction(actionRow, remoteButton, Math.max(82, actionWidthDp));
+        addToolbarAction(actionRow, automationButton, actionWidthDp);
+        addToolbarAction(actionRow, urlButton, actionWidthDp);
+        addToolbarAction(actionRow, accountsButton, actionWidthDp);
+        addToolbarAction(actionRow, collapseToolbarButton, actionWidthDp);
+        actionScroller.addView(actionRow, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
         toolbarHost.addView(accountScroller, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-        toolbarHost.addView(actionRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-        toolbarHost.getLayoutParams().height = dp(76);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        toolbarHost.addView(actionScroller, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        toolbarHost.getLayoutParams().height = dp(92);
         toolbarHost.requestLayout();
         applyToolbarVisibility();
     }
 
+    private void addToolbarAction(LinearLayout row, Button button, int widthDp) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(widthDp), dp(42));
+        params.setMargins(dp(2), dp(1), dp(2), dp(1));
+        row.addView(button, params);
+    }
     private void setToolbarCollapsed(boolean collapsed) {
         preferences.edit().putBoolean(PREF_TOOLBAR_COLLAPSED, collapsed).apply();
         applyToolbarVisibility();
@@ -426,13 +449,66 @@ public final class MainActivity extends Activity {
         toolbarHost.setVisibility(collapsed ? View.GONE : View.VISIBLE);
         expandToolbarButton.setVisibility(collapsed ? View.VISIBLE : View.GONE);
         expandToolbarButton.bringToFront();
+        if (collapsed) root.post(this::restoreExpandButtonPosition);
+    }
+
+    private void restoreExpandButtonPosition() {
+        if (root == null || expandToolbarButton == null
+                || root.getWidth() <= 0 || root.getHeight() <= 0
+                || expandToolbarButton.getWidth() <= 0 || expandToolbarButton.getHeight() <= 0) {
+            return;
+        }
+        float minimumX = safeInsetLeft + dp(4);
+        float minimumY = safeInsetTop + dp(4);
+        float maximumX = Math.max(minimumX,
+                root.getWidth() - safeInsetRight - expandToolbarButton.getWidth() - dp(4));
+        float maximumY = Math.max(minimumY,
+                root.getHeight() - safeInsetBottom - expandToolbarButton.getHeight() - dp(4));
+        float xRatio = clampRatio(preferences.getFloat(PREF_EXPAND_X_RATIO, 1f));
+        float yRatio = clampRatio(preferences.getFloat(PREF_EXPAND_Y_RATIO, 0.5f));
+        expandToolbarButton.setX(minimumX + (maximumX - minimumX) * xRatio);
+        expandToolbarButton.setY(minimumY + (maximumY - minimumY) * yRatio);
+    }
+
+    private void moveExpandButton(float requestedX, float requestedY) {
+        float minimumX = safeInsetLeft + dp(4);
+        float minimumY = safeInsetTop + dp(4);
+        float maximumX = Math.max(minimumX,
+                root.getWidth() - safeInsetRight - expandToolbarButton.getWidth() - dp(4));
+        float maximumY = Math.max(minimumY,
+                root.getHeight() - safeInsetBottom - expandToolbarButton.getHeight() - dp(4));
+        expandToolbarButton.setX(Math.max(minimumX, Math.min(maximumX, requestedX)));
+        expandToolbarButton.setY(Math.max(minimumY, Math.min(maximumY, requestedY)));
+    }
+
+    private void persistExpandButtonPosition() {
+        float minimumX = safeInsetLeft + dp(4);
+        float minimumY = safeInsetTop + dp(4);
+        float maximumX = Math.max(minimumX,
+                root.getWidth() - safeInsetRight - expandToolbarButton.getWidth() - dp(4));
+        float maximumY = Math.max(minimumY,
+                root.getHeight() - safeInsetBottom - expandToolbarButton.getHeight() - dp(4));
+        float xRange = maximumX - minimumX;
+        float yRange = maximumY - minimumY;
+        float xRatio = xRange <= 0f ? 0f
+                : (expandToolbarButton.getX() - minimumX) / xRange;
+        float yRatio = yRange <= 0f ? 0f
+                : (expandToolbarButton.getY() - minimumY) / yRange;
+        preferences.edit()
+                .putFloat(PREF_EXPAND_X_RATIO, clampRatio(xRatio))
+                .putFloat(PREF_EXPAND_Y_RATIO, clampRatio(yRatio))
+                .apply();
+    }
+
+    private float clampRatio(float value) {
+        return Math.max(0f, Math.min(1f, value));
     }
 
     private LinearLayout makeToolbarRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(3), 0, dp(3), 0);
+        row.setPadding(dp(4), 0, dp(4), 0);
         return row;
     }
 
@@ -458,17 +534,51 @@ public final class MainActivity extends Activity {
         return button;
     }
 
+    private Button makeToolbarButton(String text, View.OnClickListener listener) {
+        Button button = makeButton(text, listener);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setTextSize(12);
+        button.setPadding(dp(8), 0, dp(8), 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setElevation(dp(1));
+        return button;
+    }
+
     private GradientDrawable buttonBackground(boolean active) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(active ? Color.rgb(82, 210, 115) : Color.rgb(43, 47, 53));
-        drawable.setCornerRadius(dp(5));
+        drawable.setOrientation(GradientDrawable.Orientation.TL_BR);
+        drawable.setColors(active
+                ? new int[]{Color.rgb(82, 214, 126), Color.rgb(57, 190, 105)}
+                : new int[]{Color.rgb(45, 51, 61), Color.rgb(34, 39, 48)});
+        drawable.setStroke(dp(1), active
+                ? Color.rgb(112, 232, 151) : Color.rgb(60, 69, 82));
+        drawable.setCornerRadius(dp(11));
+        return drawable;
+    }
+
+    private GradientDrawable floatingButtonBackground() {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(48, 57, 69), Color.rgb(31, 37, 47)});
+        drawable.setStroke(dp(1), Color.rgb(105, 119, 138));
+        drawable.setCornerRadius(dp(14));
+        return drawable;
+    }
+
+    private GradientDrawable toolbarBackground() {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.rgb(22, 27, 35), Color.rgb(12, 16, 22)});
+        drawable.setStroke(dp(1), Color.rgb(42, 49, 60));
         return drawable;
     }
 
     private GradientDrawable coloredButtonBackground(int color) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
-        drawable.setCornerRadius(dp(5));
+        drawable.setCornerRadius(dp(11));
         return drawable;
     }
 
@@ -482,7 +592,8 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void openHome(int accountIndex) {
-                        getOrCreateSession(accountIndex).webView.loadUrl(START_URL);
+                        getOrCreateSession(accountIndex).webView.loadUrl(
+                                instanceStartUrl(accountIndex));
                     }
 
                     @Override
@@ -516,7 +627,7 @@ public final class MainActivity extends Activity {
                         // home page whenever the profile was still using the mobile user agent;
                         // otherwise the site keeps the portrait-only overlay in the current DOM.
                         if (landscape && modeChanged) {
-                            session.webView.loadUrl(START_URL);
+                            session.webView.loadUrl(instanceStartUrl(accountIndex));
                         }
                     }
 
@@ -1499,36 +1610,38 @@ public final class MainActivity extends Activity {
     }
 
     private void showAccountNameDialog(int accountIndex) {
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), 0, dp(20), 0);
+
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setSelectAllOnFocus(true);
         input.setText(accountDisplayName(accountIndex));
         input.setHint("登录用户名或自定义名称");
-        int padding = dp(20);
-        fields.setPadding(padding, 0, padding, 0);
-        fields.addView(input, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(formLabel("实例名称"));
+        content.addView(input, formFieldParams());
+
         EditText startUrlInput = new EditText(this);
         startUrlInput.setSingleLine(true);
         startUrlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        startUrlInput.setHint("例：sgplay.cc/AFK.html#/hang 或 https://example.com/");
         startUrlInput.setText(preferences.getString(startUrlKey(accountIndex), ""));
-        fields.addView(startUrlInput, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        startUrlInput.setHint("例：sgplay.cc/AFK.html#/hang 或 https://example.com/");
+        content.addView(formLabel("该实例首页"));
+        content.addView(startUrlInput, formFieldParams());
+
         CheckBox allowHttpInput = new CheckBox(this);
         allowHttpInput.setText("允许此实例使用不安全 HTTP（内容可能被窃听或篡改）");
+        allowHttpInput.setTextColor(Color.LTGRAY);
         allowHttpInput.setChecked(preferences.getBoolean(allowHttpKey(accountIndex), false));
-        fields.addView(allowHttpInput, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(allowHttpInput, formFieldParams());
 
         new AlertDialog.Builder(this)
                 .setTitle("实例" + (accountIndex + 1) + "设置")
-                .setMessage("名称留空会恢复自动识别。未填协议时，SGPlay 地址自动补 http://，其他网站自动补 https://。"
-                        + "\nSGPlay HTTP 示例：sgplay.cc/AFK.html#/hang（需勾选允许 HTTP）。"
+                .setMessage("各实例独立保存登录会话、名称和首页环境。"
+                        + "\n未填协议时，SGPlay 自动补 http://，其他站点补 https://。"
                         + "\n导航仍限制在相同协议、主机和端口。")
-                .setView(fields)
+                .setView(content)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保存", (dialog, which) -> {
                     String previousStart = instanceStartUrl(accountIndex);
@@ -1578,14 +1691,14 @@ public final class MainActivity extends Activity {
         summary.setTextSize(14);
         summary.setText("当前配置 " + configuredAccountCount() + " 个实例；"
                 + environmentPreset().label + "环境同时驻留 " + residentSessionLimit()
-                + " 个网页。切换环境不会重建既有登录资料。");
+                + " 个网页。切换环境不会重建已有登录资料。");
         content.addView(summary, formFieldParams());
 
         EditText countInput = new EditText(this);
         countInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         countInput.setText(String.valueOf(configuredAccountCount()));
-        countInput.setHint("4–8");
-        content.addView(formLabel("已配置实例数量（4–8）"));
+        countInput.setHint("4–16");
+        content.addView(formLabel("已配置实例数量（4–16）"));
         content.addView(countInput, formFieldParams());
 
         content.addView(formLabel("配置环境"));
@@ -1600,9 +1713,10 @@ public final class MainActivity extends Activity {
         TextView warning = new TextView(this);
         warning.setTextColor(Color.rgb(255, 183, 77));
         warning.setTextSize(13);
-        warning.setText("省电/均衡/高性能分别驻留2/4/8个网页；非驻留实例保留独立 Profile，"
-                + "再次打开时恢复。高性能环境可能显著增加内存、耗电和温度，连续回收时自动退回均衡。"
-                + "这些环境不伪造硬件身份，也不绕过网站同IP或服务端限制。");
+        warning.setText("省电/均衡/高性能/16实例环境分别驻留2/4/8/16个网页；"
+                + "非驻留实例保留独立 Profile，再次打开时恢复。"
+                + "16实例环境会显著增加内存、耗电和温度；连续回收时自动退回均衡。"
+                + "APP不伪造硬件身份，也不绕过网站的同IP或服务端限制。");
         content.addView(warning, formFieldParams());
 
         new AlertDialog.Builder(this)
@@ -1614,11 +1728,11 @@ public final class MainActivity extends Activity {
                     try {
                         requested = Integer.parseInt(countInput.getText().toString().trim());
                     } catch (NumberFormatException error) {
-                        showToast("实例数量必须为4–8");
+                        showToast("实例数量必须为4–16");
                         return;
                     }
                     if (requested < LEGACY_ACCOUNT_COUNT || requested > MAX_ACCOUNTS) {
-                        showToast("实例数量必须为4–8");
+                        showToast("实例数量必须为4–16");
                         return;
                     }
                     for (int i = requested; i < configuredAccountCount(); i++) {
@@ -1660,11 +1774,13 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isHighPerformanceMode() {
-        return environmentPreset() == EnvironmentPreset.HIGH_PERFORMANCE;
+        EnvironmentPreset preset = environmentPreset();
+        return preset == EnvironmentPreset.HIGH_PERFORMANCE
+                || preset == EnvironmentPreset.MAXIMUM;
     }
 
     private int residentSessionLimit() {
-        return environmentPreset().residentLimit;
+        return Math.min(configuredAccountCount(), environmentPreset().residentLimit);
     }
 
     private EnvironmentPreset environmentPreset() {
@@ -1813,7 +1929,7 @@ public final class MainActivity extends Activity {
                 case "open_home": {
                     int index = requiredAccountIndex(parameters);
                     Session session = getOrCreateSession(index);
-                    session.webView.loadUrl(START_URL);
+                    session.webView.loadUrl(instanceStartUrl(index));
                     success = true;
                     resultMessage = "账号已返回首页";
                     break;
@@ -2211,6 +2327,13 @@ public final class MainActivity extends Activity {
                     automationCoordinator.runCompletedTasksNow(index);
                     success = true;
                     resultMessage = "已启动完成任务奖励领取";
+                    break;
+                }
+                case "run_api_observation": {
+                    int index = requiredAccountIndex(parameters);
+                    automationCoordinator.runApiObservationNow(index);
+                    success = true;
+                    resultMessage = "已启动只读接口观察；不会切换页面或修改游戏状态";
                     break;
                 }
                 case "run_seller_cleanup": {
@@ -2748,7 +2871,9 @@ public final class MainActivity extends Activity {
             app.put("remoteState", remoteState.name().toLowerCase(Locale.ROOT));
             app.put("configuredAccounts", configuredAccountCount());
             app.put("maxConcurrentAccounts", residentSessionLimit());
-            app.put("accountPerformanceMode", environmentPreset().id);
+            app.put("environmentPreset", environmentPreset().id);
+            app.put("accountPerformanceMode", isHighPerformanceMode()
+                    ? "high_performance" : "standard");
             ActivityManager activityManager = (ActivityManager) getSystemService(
                     Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
@@ -3631,6 +3756,48 @@ public final class MainActivity extends Activity {
 
     private void showToast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private final class DraggableExpandTouchListener implements View.OnTouchListener {
+        private float downRawX;
+        private float downRawY;
+        private float startX;
+        private float startY;
+        private boolean dragging;
+
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startX = view.getX();
+                    startY = view.getY();
+                    dragging = false;
+                    view.animate().scaleX(1.04f).scaleY(1.04f).alpha(0.92f)
+                            .setDuration(90L).start();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float deltaX = event.getRawX() - downRawX;
+                    float deltaY = event.getRawY() - downRawY;
+                    if (!dragging && Math.hypot(deltaX, deltaY) >= dp(6)) dragging = true;
+                    if (dragging) moveExpandButton(startX + deltaX, startY + deltaY);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    view.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(120L).start();
+                    if (dragging) persistExpandButtonPosition();
+                    else view.performClick();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    view.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(120L).start();
+                    if (dragging) persistExpandButtonPosition();
+                    return true;
+                default:
+                    return false;
+            }
+        }
     }
 
     private final class FiveTapExitListener implements View.OnTouchListener {

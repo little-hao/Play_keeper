@@ -9,9 +9,12 @@ public final class EnvironmentPresetTest {
         assertEquals(2, EnvironmentPreset.POWER_SAVER.residentLimit);
         assertEquals(4, EnvironmentPreset.BALANCED.residentLimit);
         assertEquals(8, EnvironmentPreset.HIGH_PERFORMANCE.residentLimit);
+        assertEquals(16, EnvironmentPreset.MAXIMUM.residentLimit);
     }
 
     @Test public void migratesLegacyHighPerformanceFlag() {
+        assertEquals(EnvironmentPreset.MAXIMUM,
+                EnvironmentPreset.fromId("maximum", false));
         assertEquals(EnvironmentPreset.HIGH_PERFORMANCE,
                 EnvironmentPreset.fromId(null, true));
         assertEquals(EnvironmentPreset.BALANCED,
