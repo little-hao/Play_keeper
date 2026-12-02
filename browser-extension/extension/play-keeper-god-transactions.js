@@ -4,7 +4,7 @@
   if (window.__PK_GOD_TRANSACTIONS_V150__) return;
   window.__PK_GOD_TRANSACTIONS_V150__ = true;
 
-  const VERSION = "1.8.12";
+  const VERSION = "1.8.13";
   const TRUSTED_CLICK_MESSAGE = "pk-auto-capture/trusted-click-v1";
   const TRUSTED_CLICK_PING = "pk-auto-capture/ping-v1";
   const BROWSER_CONTEXT_MESSAGE = "pk-auto-capture/browser-context-v1";
@@ -42,7 +42,7 @@
     }
   }
   const runtime = { running: false, autoRunning: false, stopRequested: false, lastAction: "", startedAt: 0, lastResult: null, autoCycle: 0,
-    autoCheckpoint: readAutoCheckpoint(), autoStats: null, mainCarriedIndex: null };
+    autoCheckpoint: readAutoCheckpoint(), autoStats: null, mainCarriedIndex: null, inventorySnapshot: null };
   function readPersistedDiagnosticLog() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(DIAGNOSTIC_SESSION_KEY) || "null");
@@ -115,6 +115,8 @@
       foregroundRecoveries: 0, ccVerifications: 0, synthesisPageRecoveries: 0,
       rankUpVerified: 0, rankUpUnchanged: 0, mainSwaps: 0,
       rankUpRoundsStarted: 0, rankUpRoundsCompleted: 0,
+      attributePageReuses: 0,
+      inventoryPreflightReuses: 0,
       errors: 0,
     };
   }
@@ -142,6 +144,7 @@
       `升阶：确认升阶 ${stats.rankUpVerified} 次，成功但阶数未变 ${stats.rankUpUnchanged} 次，换主宠 ${stats.mainSwaps} 次`,
       `完整升阶轮次：启动 ${stats.rankUpRoundsStarted}，完成 ${stats.rankUpRoundsCompleted}`,
       `恢复：切回前台 ${stats.foregroundRecoveries} 次，重进合成页 ${stats.synthesisPageRecoveries} 次；CC 核验 ${stats.ccVerifications} 次`,
+      `性能：复用已稳定属性页 ${stats.attributePageReuses} 次，复用启动背包预检 ${stats.inventoryPreflightReuses} 次`,
       `耗时：${formatElapsed(Date.now() - stats.startedAt)}`,
     ];
     if (reason) lines.push(`结束原因：${reason}`);
@@ -389,6 +392,26 @@
     return String(document.body?.innerText || "");
   }
 
+  function visiblePetAttributePanels() {
+    return Array.from(document.querySelectorAll(".user-right")).filter(isVisible);
+  }
+
+  function petAttributeFieldsReady(allowGlobalFallback = false) {
+    const scopedReady = visiblePetAttributePanels().some((panel) => {
+      const text = String(panel.innerText || panel.textContent || "");
+      return /等级\s*[：:]\s*\d+/.test(text)
+        && /成长\s*[：:]\s*\d/.test(text)
+        && /当前经验\s*[：:]/.test(text)
+        && /升级经验\s*[：:]/.test(text);
+    });
+    if (scopedReady || !allowGlobalFallback) return scopedReady;
+    const text = bodyText();
+    return /等级\s*[：:]\s*\d+/.test(text)
+      && /成长\s*[：:]\s*\d/.test(text)
+      && /当前经验\s*[：:]/.test(text)
+      && /升级经验\s*[：:]/.test(text);
+  }
+
   function petProgressTextCandidates() {
     const candidates = [];
     const seen = new Set();
@@ -398,24 +421,36 @@
       seen.add(text);
       candidates.push({ source, text });
     };
-
-    add("body.innerText", document.body?.innerText);
-    add("body.textContent", document.body?.textContent);
-
     const selector = "div,span,p,label,td,tr,li,section,article,view,uni-view";
-    const nodes = Array.from(document.querySelectorAll(selector))
-      .filter(isVisible)
-      .map((element) => ({ element, text: String(element.innerText || element.textContent || "").trim() }))
-      .filter(({ text }) => text.length > 0 && text.length <= 1600
-        && /等级/.test(text) && /当前经验/.test(text) && /升级经验/.test(text))
-      .sort((a, b) => a.text.length - b.text.length)
-      .slice(0, 16);
+    const collect = (root, sourcePrefix, limit = 12) => {
+      add(`${sourcePrefix} root`, root?.innerText);
+      add(`${sourcePrefix} root textContent`, root?.textContent);
+      const nodes = Array.from(root?.querySelectorAll?.(selector) || [])
+        .filter(isVisible)
+        .map((element) => ({ element, text: String(element.innerText || element.textContent || "").trim() }))
+        .filter(({ text }) => text.length > 0 && text.length <= 1600
+          && /等级/.test(text) && /当前经验/.test(text) && /升级经验/.test(text))
+        .sort((a, b) => a.text.length - b.text.length)
+        .slice(0, limit);
+      for (const { element, text } of nodes) {
+        add(`${sourcePrefix} element`, text);
+        add(`${sourcePrefix} textContent`, element.textContent);
+        if (element.parentElement && root.contains(element.parentElement)) {
+          add(`${sourcePrefix} parent`, element.parentElement.innerText || element.parentElement.textContent);
+        }
+      }
+    };
 
-    for (const { element, text } of nodes) {
-      add("visible pet-stats element", text);
-      add("visible pet-stats textContent", element.textContent);
-      if (element.parentElement) add("visible pet-stats parent", element.parentElement.innerText || element.parentElement.textContent);
+    const panels = visiblePetAttributePanels();
+    panels.forEach((panel, index) => collect(panel, `pet-attributes[${index}]`));
+    if (candidates.some((candidate) => core.parsePetProgressText(candidate.text))) {
+      return candidates;
     }
+
+    // 页面变体未把经验字段放在 .user-right 时才执行全页兼容扫描。
+    add("body.innerText fallback", document.body?.innerText);
+    add("body.textContent fallback", document.body?.textContent);
+    collect(document, "global fallback", 16);
     return candidates;
   }
 
@@ -1125,12 +1160,10 @@
   function synthesisOutcomeRoots() {
     const roots = [];
     const seen = new Set();
-    for (const selector of SYNTHESIS_OUTCOME_ROOT_SELECTORS) {
-      for (const element of document.querySelectorAll(selector)) {
-        if (seen.has(element) || !isVisible(element)) continue;
-        seen.add(element);
-        roots.push(element);
-      }
+    for (const element of document.querySelectorAll(SYNTHESIS_OUTCOME_ROOT_SELECTORS.join(","))) {
+      if (seen.has(element) || !isVisible(element)) continue;
+      seen.add(element);
+      roots.push(element);
     }
     return roots;
   }
@@ -1178,7 +1211,7 @@
         if (final) return final;
         const visible = readSynthesisOutcome();
         return visible && visible.text !== before ? visible : null;
-      }, 25000, 250);
+      }, 25000, 750);
       return { result, observed };
     } finally {
       observer.disconnect();
@@ -2088,7 +2121,7 @@
     });
   }
 
-  async function synthesizeOnce({ refreshInventory = true, reusePreparedPage = false } = {}) {
+  async function synthesizeOnce({ refreshInventory = true, reusePreparedPage = false, inventoryReuseReason = "" } = {}) {
     begin("合成一次");
     try {
       requireConfirmation();
@@ -2096,7 +2129,8 @@
         await refreshBagSnapshot("合成预检");
         setTxStatus("背包预检完成，正在按“中心城镇→右箭头→宠物神殿→合成”重新进入合成页…");
       } else {
-        logEvent("synthesis/inventory-refresh-skipped", { reason: "同一副宠合成失败后的安全重试" });
+        const reason = inventoryReuseReason || "同一副宠合成失败后的安全重试";
+        logEvent("synthesis/inventory-refresh-skipped", { reason });
         setTxStatus("沿用本轮已核验的背包和材料快照，不重复扫描背包；正在恢复合成页…");
       }
       if (reusePreparedPage) {
@@ -2183,12 +2217,16 @@
     }, 30000, 250);
     if (!page) throw new Error("宠物资料页面 30 秒内未加载出宠物卡片");
     const attributeTab = await waitUntil(() => {
-      const matches = Array.from(document.querySelectorAll('[name="属性"],uni-button,uni-view,uni-text,span,div'))
+      const directMatches = Array.from(document.querySelectorAll('[name="属性"]'))
         .filter(isVisible)
-        .filter((element) => {
-          const text = normalize(element.textContent);
-          return element.getAttribute?.("name") === "属性" || text === "属性";
-        })
+        .filter((element) => element.getAttribute?.("name") === "属性");
+      const matches = (directMatches.length ? directMatches
+        : Array.from(document.querySelectorAll('uni-button,uni-view,uni-text,span,div'))
+          .filter(isVisible)
+          .filter((element) => {
+            const text = normalize(element.textContent);
+            return text === "属性";
+          }))
         .sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().height
           - b.getBoundingClientRect().width * b.getBoundingClientRect().height);
       return matches[0] || null;
@@ -2200,12 +2238,17 @@
       logEvent("automation/attribute-tab-not-found", { nav });
       throw new Error("宠物资料页未找到“属性”标签；已记录导航节点诊断");
     }
+    if (alreadyOnPetPage && petAttributeFieldsReady()) {
+      const reusablePet = await waitForStableCurrentPet(expectedPet, 1500);
+      if (reusablePet) {
+        bumpAutoStat("attributePageReuses");
+        logEvent("automation/attribute-page-reused", { expectedPet, observed: reusablePet });
+        return reusablePet;
+      }
+    }
     logEvent("automation/attribute-tab-found", { element: elementDiagnostic(attributeTab) });
     await trustedClick(attributeTab, "打开宠物属性页");
-    const attributesReady = await waitUntil(() => /等级\s*[：:]\s*\d+/.test(bodyText())
-      && /成长\s*[：:]\s*\d/.test(bodyText())
-      && /当前经验\s*[：:]/.test(bodyText())
-      && /升级经验\s*[：:]/.test(bodyText()) ? true : null, 12000, 200);
+    const attributesReady = await waitUntil(() => petAttributeFieldsReady(true) ? true : null, 12000, 200);
     if (!attributesReady) throw new Error("宠物属性页 12 秒内未加载等级、成长和经验字段");
     const stablePet = await waitForStableCurrentPet(expectedPet, 30000);
     if (!stablePet) {
@@ -2809,6 +2852,7 @@
   }
 
   async function refreshBagSnapshot(reason) {
+    const startedAt = Date.now();
     await openBag();
     const itemIds = [...core.EXP_ITEMS, ...core.KEY_ITEMS].map((item) => item.id);
     const inventory = Object.fromEntries(itemIds.map((id) => [id, 0]));
@@ -2834,8 +2878,15 @@
       await moveInventoryScroll(container, originalTop);
     }
     const storedInventory = planner.storeBagInventory(inventory);
+    runtime.inventorySnapshot = {
+      verifiedAt: Date.now(),
+      reason: String(reason || ""),
+      synthesisAttempts: Number(runtime.autoStats?.synthesisAttempts || 0),
+      autoRunning: runtime.autoRunning,
+    };
     logEvent("inventory/refreshed", {
       reason,
+      elapsedMs: Date.now() - startedAt,
       strengthA: Number(storedInventory.strengthA || 0),
       strengthB: Number(storedInventory.strengthB || 0),
       supremeStone: Number(storedInventory.supremeStone || 0),
@@ -2843,6 +2894,30 @@
     });
     await closeBag();
     return storedInventory;
+  }
+
+  function reusableInitialSynthesisInventory() {
+    const snapshot = runtime.inventorySnapshot;
+    const ageMs = Date.now() - Number(snapshot?.verifiedAt || 0);
+    const reusable = Boolean(
+      runtime.autoRunning
+      && !takeover.active
+      && snapshot?.autoRunning
+      && snapshot?.reason === "automation/preflight"
+      && !snapshot?.reusedForSynthesisAt
+      && Number(snapshot?.synthesisAttempts) === 0
+      && Number(runtime.autoStats?.synthesisAttempts || 0) === 0
+      && ageMs >= 0
+      && ageMs <= 10 * 60 * 1000
+      && planner.getState().inventory,
+    );
+    return {
+      reusable,
+      ageMs: Number.isFinite(ageMs) ? ageMs : null,
+      reason: reusable
+        ? `复用自动循环启动时已完成的背包预检（${Math.max(0, Math.round(ageMs / 1000))} 秒前，尚未提交任何合成）`
+        : "",
+    };
   }
 
   function rectSample(element) {
@@ -3533,7 +3608,18 @@
     for (let attempt = 1; attempt <= maxSynthesisRetries; attempt += 1) {
       if (runtime.stopRequested) return { stopped: true };
       runtime.lastResult = null;
-      await synthesizeOnce({ refreshInventory: attempt === 1, reusePreparedPage: attempt > 1 });
+      const initialInventory = attempt === 1
+        ? reusableInitialSynthesisInventory()
+        : { reusable: true, reason: "同一副宠合成失败后的安全重试" };
+      if (attempt === 1 && initialInventory.reusable) {
+        runtime.inventorySnapshot.reusedForSynthesisAt = Date.now();
+        bumpAutoStat("inventoryPreflightReuses");
+      }
+      await synthesizeOnce({
+        refreshInventory: attempt === 1 && !initialInventory.reusable,
+        reusePreparedPage: attempt > 1,
+        inventoryReuseReason: initialInventory.reason,
+      });
       const result = runtime.lastResult;
       bumpAutoStat("synthesisAttempts");
       logEvent("automation/synthesis-attempt", { attempt, result });

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Play Keeper 自动捕捉 / 神宠自动合宠",
-  "version": "1.8.12",
-  "description": "口袋宠物 Windows 浏览器工具 v1.8.12：降低合成页 DOM 扫描开销并强化长周期诊断。",
+  "version": "1.8.13",
+  "description": "口袋宠物 Windows 浏览器工具 v1.8.13：复用稳定属性页并收窄宠物资料扫描范围。",
   "permissions": [
     "debugger",
     "tabs"
