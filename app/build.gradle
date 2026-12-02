@@ -15,9 +15,9 @@ android {
         applicationId 'com.local.sgplaykeeper'
         minSdk 26
         targetSdk 35
-        // API-observation candidate follows the formal 2.0.8 build.
-        versionCode 2000902
-        versionName '2.0.9-rc2'
+        // Android-only evidence and world-boss verification update; Relay stays on rc2.
+        versionCode 2000903
+        versionName '2.0.9-rc3'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
@@ -90,7 +90,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2000902)
+            output.versionCode.set(2000903)
         }
     }
 }

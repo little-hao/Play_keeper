@@ -2,6 +2,18 @@ package com.local.sgplaykeeper;
 
 /** Pure decision logic for dungeon start verification, kept independent from WebView. */
 final class DungeonRunEvidence {
+    enum Outcome {
+        CONFIRMED_STARTED("confirmed_started"),
+        SELECTED_IDLE("selected_idle"),
+        UNCONFIRMED("unconfirmed");
+
+        final String telemetryName;
+
+        Outcome(String telemetryName) {
+            this.telemetryName = telemetryName;
+        }
+    }
+
     final boolean selectedDungeon;
     final boolean stopControl;
     final boolean runningState;
@@ -29,6 +41,13 @@ final class DungeonRunEvidence {
 
     boolean confirmsStarted() {
         return selectedDungeon && reliableSignalCount() >= 2;
+    }
+
+    Outcome outcome() {
+        if (confirmsStarted()) return Outcome.CONFIRMED_STARTED;
+        if (selectedDungeon && !stopControl && !runningState && !startDisabled
+                && !progressMarker) return Outcome.SELECTED_IDLE;
+        return Outcome.UNCONFIRMED;
     }
 
     String diagnostic() {

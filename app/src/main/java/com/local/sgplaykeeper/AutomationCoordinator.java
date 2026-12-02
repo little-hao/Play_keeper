@@ -636,15 +636,12 @@ final class AutomationCoordinator {
         state.dailyTaskPageLoaded = false;
         state.dailyTaskAcceptVerified = false;
         state.dailyTaskCandidateCount = -1;
-        state.dailyTaskAcceptedCount = 0;
+        state.dailyTaskAcceptedCount = -1;
         state.dailyTaskNoAcceptStableChecks = 0;
         state.dailyTaskAcceptTimedOut = false;
-        state.completableScanVerified = false;
-        state.completableFoundCount = 0;
-        state.completableCompletedCount = 0;
-        state.completableRemainingCount = -1;
-        state.completableEmptyStableChecks = 0;
-        state.completableTimedOut = false;
+        state.mainCompletableEvidence.start(state.dailyRoutineRunId, "daily_main");
+        state.recoveryCompletableEvidence.reset();
+        state.activeCompletablePhase = "main";
         state.dailyRoutineFailureStep = "";
         state.dailyRoutineFailureReason = "";
         runDungeonQueue(accountIndex, false, false);
@@ -731,7 +728,7 @@ final class AutomationCoordinator {
         state.dailyTaskPageLoaded = false;
         state.dailyTaskAcceptVerified = false;
         state.dailyTaskCandidateCount = -1;
-        state.dailyTaskAcceptedCount = 0;
+        state.dailyTaskAcceptedCount = -1;
         state.dailyTaskNoAcceptStableChecks = 0;
         state.dailyTaskAcceptTimedOut = false;
         state.dailyRoutineFailureStep = "";
@@ -769,12 +766,10 @@ final class AutomationCoordinator {
         state.startedAt = System.currentTimeMillis();
         state.updatedAt = state.startedAt;
         state.manualRun = true;
-        state.completableScanVerified = false;
-        state.completableFoundCount = 0;
-        state.completableCompletedCount = 0;
-        state.completableRemainingCount = -1;
-        state.completableEmptyStableChecks = 0;
-        state.completableTimedOut = false;
+        String recoveryRunId = state.dailyRoutineRunId.isBlank()
+                ? "completed_tasks:" + state.startedAt : state.dailyRoutineRunId;
+        state.recoveryCompletableEvidence.start(recoveryRunId, "recovery");
+        state.activeCompletablePhase = "recovery";
         host.onAutomationChanged();
         WebView view;
         try {
@@ -787,9 +782,11 @@ final class AutomationCoordinator {
         host.openAfk(accountIndex);
         postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(accountIndex, view,
                 () -> finish(accountIndex, "completed_tasks",
-                        state.completableTimedOut ? "error" : "ok",
-                        state.completableTimedOut
-                                ? state.dailyRoutineFailureReason
+                        activeCompletableEvidence(state).verified() ? "ok" : "error",
+                        !activeCompletableEvidence(state).verified()
+                                ? (activeCompletableEvidence(state).detail.isBlank()
+                                ? "完成任务奖励扫描未形成可靠证据"
+                                : activeCompletableEvidence(state).detail)
                                 : "完成任务奖励领取已结束", true),
                 0, 30), 3_000L);
     }
@@ -927,6 +924,28 @@ final class AutomationCoordinator {
         restoreAfkAndRunTemple(accountIndex, manual, state.confirmationCompletionMessage);
     }
 
+    private CompletableTaskEvidence activeCompletableEvidence(RuntimeState state) {
+        return "recovery".equals(state.activeCompletablePhase)
+                ? state.recoveryCompletableEvidence : state.mainCompletableEvidence;
+    }
+
+    private void putKnownCount(JSONObject target, String name, int value) throws JSONException {
+        if (value >= 0) target.put(name, value);
+    }
+
+    private JSONObject completableEvidenceJson(CompletableTaskEvidence evidence)
+            throws JSONException {
+        JSONObject value = new JSONObject();
+        value.put("runId", evidence.runId);
+        value.put("phase", evidence.phase);
+        value.put("status", evidence.status);
+        value.put("detail", evidence.detail);
+        putKnownCount(value, "found", evidence.found);
+        putKnownCount(value, "completed", evidence.completed);
+        putKnownCount(value, "remaining", evidence.remaining);
+        return value;
+    }
+
     void appendAccountTelemetry(JSONObject account, int accountIndex) throws JSONException {
         RuntimeState state = states[accountIndex];
         JSONObject automation = new JSONObject();
@@ -973,6 +992,21 @@ final class AutomationCoordinator {
         automation.put("dungeonCompleteTasks", isDungeonTaskCompletionEnabled(accountIndex));
         automation.put("selectedDungeonSkill", state.selectedDungeonSkill);
         automation.put("dungeonLastEvidence", state.dungeonLastEvidence);
+        automation.put("dungeonStartVerificationStatus",
+                state.dungeonStartVerificationStatus);
+        automation.put("dungeonStartVerificationDungeon",
+                state.dungeonStartVerificationDungeon);
+        automation.put("dungeonStartRefreshCount", state.dungeonRecoveryAttempts);
+        automation.put("dungeonStartEvidenceHistory",
+                new JSONArray(state.dungeonStartEvidenceTracker.history()));
+        automation.put("dungeonStartLastFailureStatus",
+                state.dungeonStartLastFailureStatus);
+        automation.put("dungeonStartLastFailureDungeon",
+                state.dungeonStartLastFailureDungeon);
+        automation.put("dungeonStartLastFailureReason",
+                state.dungeonStartLastFailureReason);
+        automation.put("dungeonStartLastFailureEvidenceHistory",
+                new JSONArray(state.dungeonStartLastFailureEvidenceHistory));
         automation.put("captureMap", captureMap(accountIndex));
         automation.put("captureRounds", state.captureRounds);
         automation.put("prestigeEnabled", isPrestigeEnabled(accountIndex));
@@ -996,14 +1030,21 @@ final class AutomationCoordinator {
         automation.put("dailyRoutineMode", state.dailyRoutineMode);
         automation.put("dailyTaskPageLoaded", state.dailyTaskPageLoaded);
         automation.put("dailyTaskAcceptVerified", state.dailyTaskAcceptVerified);
-        automation.put("dailyTaskCandidateCount", state.dailyTaskCandidateCount);
-        automation.put("dailyTaskAcceptedCount", state.dailyTaskAcceptedCount);
+        putKnownCount(automation, "dailyTaskCandidateCount", state.dailyTaskCandidateCount);
+        putKnownCount(automation, "dailyTaskAcceptedCount", state.dailyTaskAcceptedCount);
         automation.put("dailyTaskAcceptTimedOut", state.dailyTaskAcceptTimedOut);
-        automation.put("completableScanVerified", state.completableScanVerified);
-        automation.put("completableFoundCount", state.completableFoundCount);
-        automation.put("completableCompletedCount", state.completableCompletedCount);
-        automation.put("completableRemainingCount", state.completableRemainingCount);
-        automation.put("completableTimedOut", state.completableTimedOut);
+        CompletableTaskEvidence legacyCompletable = state.mainCompletableEvidence.hasRun()
+                ? state.mainCompletableEvidence : activeCompletableEvidence(state);
+        automation.put("completableScanVerified", legacyCompletable.verified());
+        putKnownCount(automation, "completableFoundCount", legacyCompletable.found);
+        putKnownCount(automation, "completableCompletedCount", legacyCompletable.completed);
+        putKnownCount(automation, "completableRemainingCount", legacyCompletable.remaining);
+        automation.put("completableTimedOut", legacyCompletable.timedOut());
+        JSONObject completableEvidence = new JSONObject();
+        completableEvidence.put("main", completableEvidenceJson(state.mainCompletableEvidence));
+        completableEvidence.put("recovery",
+                completableEvidenceJson(state.recoveryCompletableEvidence));
+        automation.put("completableTaskEvidence", completableEvidence);
         automation.put("dailyRoutineFailureStep", state.dailyRoutineFailureStep);
         automation.put("dailyRoutineFailureReason", state.dailyRoutineFailureReason);
         JSONObject apiObservation = new JSONObject(state.apiObservation.toString());
@@ -2962,6 +3003,7 @@ final class AutomationCoordinator {
         state.dungeonStartedAt = System.currentTimeMillis();
         state.dungeonLastProgressAt = state.dungeonStartedAt;
         state.dungeonRecoveryAttempts = 0;
+        clearDungeonRuntimeEvidence(state);
         state.storagePreparedDungeonIndex = -1;
         state.prestigePreparedDungeonIndex = -1;
         state.dungeonDailySignInPrepared = false;
@@ -2989,7 +3031,7 @@ final class AutomationCoordinator {
                 dungeonItemsText(accountIndex), 20, "副本");
         if (state.dungeonIndex >= dungeons.size()) {
             String skipped = state.skippedDungeons.isEmpty() ? ""
-                    : "；未解锁已跳过：" + String.join("、", state.skippedDungeons);
+                    : "；已安全跳过：" + String.join("、", state.skippedDungeons);
             String completedMessage = "副本队列已完成" + skipped;
             if (state.dailyRoutineMode) {
                 if (isDungeonTaskCompletionEnabled(accountIndex)
@@ -3048,6 +3090,22 @@ final class AutomationCoordinator {
                 state.dungeonDailyTasksPrepared = true;
                 runCurrentDungeon(accountIndex, view, manual, 0);
             }, 0);
+            return;
+        }
+        if (WorldBossSchedule.shouldSkip(dungeon, System.currentTimeMillis())) {
+            state.skippedDungeons.add(dungeon + "（非06:00–23:30战斗时段）");
+            state.dungeonIndex++;
+            state.dungeonStarted = false;
+            state.dungeonStartedAt = System.currentTimeMillis();
+            state.dungeonLastProgressAt = state.dungeonStartedAt;
+            state.dungeonRecoveryAttempts = 0;
+            clearDungeonRuntimeEvidence(state);
+            state.dungeonStartVerificationStatus = "skipped_outside_battle_window";
+            state.dungeonStartVerificationDungeon = dungeon;
+            state.dungeonLastEvidence = "beijing_time_outside_06:00-23:30";
+            updateState(accountIndex, dungeon + "当前不在06:00–23:30战斗时间，已安全跳过");
+            postTask(accountIndex, () -> runCurrentDungeon(
+                    accountIndex, view, manual, 0), 500L);
             return;
         }
         if (!state.dungeonStarted && state.storagePreparedDungeonIndex != state.dungeonIndex) {
@@ -3136,6 +3194,11 @@ final class AutomationCoordinator {
                 postTask(accountIndex, () -> runCurrentDungeon(
                         accountIndex, view, manual, 0), 500L);
             } else if (result.startsWith("configured|")) {
+                if (!dungeon.equals(state.dungeonStartVerificationDungeon)) {
+                    clearDungeonRuntimeEvidence(state);
+                    state.dungeonStartVerificationDungeon = dungeon;
+                }
+                state.dungeonStartVerificationStatus = "verifying";
                 state.selectedDungeonSkill = result.substring("configured|".length());
                 updateState(accountIndex, "已配置" + dungeon + "手动挂机"
                         + (state.selectedDungeonSkill.isBlank() ? ""
@@ -3230,6 +3293,12 @@ final class AutomationCoordinator {
     private void continueAfterDungeonVerificationFailure(int accountIndex, String dungeon,
                                                           boolean manual, String reason) {
         RuntimeState state = states[accountIndex];
+        state.dungeonStartLastFailureStatus = state.dungeonStartVerificationStatus;
+        state.dungeonStartLastFailureDungeon = dungeon;
+        state.dungeonStartLastFailureReason = reason;
+        state.dungeonStartLastFailureEvidenceHistory.clear();
+        state.dungeonStartLastFailureEvidenceHistory.addAll(
+                state.dungeonStartEvidenceTracker.history());
         state.dailyRoutineFailureStep = "dungeon_start_verification";
         state.dailyRoutineFailureReason = reason;
         state.skippedDungeons.add(dungeon + "（启动未验证）");
@@ -3240,7 +3309,6 @@ final class AutomationCoordinator {
         state.dungeonRecoveryAttempts = 0;
         state.storagePreparedDungeonIndex = -1;
         state.prestigePreparedDungeonIndex = -1;
-        clearDungeonRuntimeEvidence(state);
         updateState(accountIndex, reason + "；已记录诊断并继续任务领奖与返回挂机流程");
         postTask(accountIndex, () -> runCurrentDungeon(accountIndex,
                 host.requireWebView(accountIndex), manual, 0), 800L);
@@ -3285,6 +3353,7 @@ final class AutomationCoordinator {
                 if (DailyRoutineVerificationPolicy.dailyNoActionVerified(
                         state.dailyTaskNoAcceptStableChecks)) {
                     state.dailyTaskAcceptVerified = true;
+                    state.dailyTaskAcceptedCount = 0;
                     preferences.edit().putLong(PREF_DAILY_TASK_LAST + accountIndex,
                             System.currentTimeMillis()).apply();
                     updateState(accountIndex, "日常任务页已连续三次确认无待接受项");
@@ -3372,9 +3441,9 @@ final class AutomationCoordinator {
 
     private int parseResultCount(String result) {
         int separator = result.lastIndexOf('|');
-        if (separator < 0) return 0;
+        if (separator < 0) return -1;
         try { return Integer.parseInt(result.substring(separator + 1)); }
-        catch (NumberFormatException ignored) { return 0; }
+        catch (NumberFormatException ignored) { return -1; }
     }
 
     private void failDailyRoutine(int accountIndex, String step, String reason) {
@@ -3471,18 +3540,20 @@ final class AutomationCoordinator {
                 + "return JSON.stringify({selectedDungeon:selected,stopControl:stop,runningState:running,startDisabled:startDisabled,progressMarker:progress});})()";
         evaluateTask(accountIndex, view, script, encoded -> {
             DungeonRunEvidence evidence = parseDungeonRunEvidence(encoded);
-            states[accountIndex].dungeonLastEvidence = evidence.diagnostic();
+            RuntimeState state = states[accountIndex];
+            state.dungeonStartEvidenceTracker.record(
+                    state.dungeonRecoveryAttempts, attempt, evidence);
+            state.dungeonLastEvidence = state.dungeonStartEvidenceTracker.diagnostic();
             if (evidence.confirmsStarted()) {
+                state.dungeonStartVerificationStatus = "confirmed_started";
                 markDungeonStarted(accountIndex, view, dungeon, manual);
             } else if (attempt < 6) {
                 postTask(accountIndex, () -> verifyDungeonStarted(
                         accountIndex, view, dungeon, manual, attempt + 1), 1_500L);
             } else {
-                RuntimeState state = states[accountIndex];
                 if (state.dungeonRecoveryAttempts < DUNGEON_MAX_RECOVERY_ATTEMPTS) {
                     state.dungeonRecoveryAttempts++;
                     state.dungeonStarted = false;
-                    clearDungeonRuntimeEvidence(state);
                     state.dungeonStartedAt = System.currentTimeMillis();
                     state.dungeonLastProgressAt = state.dungeonStartedAt;
                     updateState(accountIndex, dungeon + "未显示停止挂机，正在重新核对页面（"
@@ -3492,9 +3563,18 @@ final class AutomationCoordinator {
                     postTask(accountIndex, () -> runDungeonQueue(
                             accountIndex, manual, true), 4_000L);
                 } else {
+                    DungeonStartEvidenceTracker.Outcome outcome =
+                            state.dungeonStartEvidenceTracker.outcome();
+                    state.dungeonStartVerificationStatus = outcome
+                            == DungeonStartEvidenceTracker.Outcome.EXPLICIT_NOT_STARTED
+                            ? "explicit_not_started" : "unconfirmed";
+                    String conclusion = outcome
+                            == DungeonStartEvidenceTracker.Outcome.EXPLICIT_NOT_STARTED
+                            ? "页面在三轮刷新后仍明确显示未启动"
+                            : "三轮刷新后仍无法确认是否已启动";
                     continueAfterDungeonVerificationFailure(accountIndex, dungeon, manual,
-                            dungeon + "三次刷新后仍缺少可靠运行证据（"
-                                    + state.dungeonLastEvidence + "）");
+                            dungeon + conclusion + "；探测历史："
+                                    + state.dungeonStartEvidenceTracker.diagnostic());
                 }
             }
         });
@@ -3554,6 +3634,9 @@ final class AutomationCoordinator {
 
     private void clearDungeonRuntimeEvidence(RuntimeState state) {
         state.dungeonLastEvidence = "";
+        state.dungeonStartEvidenceTracker.reset();
+        state.dungeonStartVerificationStatus = "not_started";
+        state.dungeonStartVerificationDungeon = "";
     }
 
     private void requestTempleConfirmation(int accountIndex, String completedMessage,
@@ -3616,13 +3699,15 @@ final class AutomationCoordinator {
                 + ".sort((a,b)=>a.getBoundingClientRect().width*a.getBoundingClientRect().height-b.getBoundingClientRect().width*b.getBoundingClientRect().height)[0];"
                 + "if(!entry)return 'retry|missing_entry';window.__pkAcceptedTabOpened=false;entry.click();return 'retry|opened';}"
                 + "const scoped=s=>Array.from(content.querySelectorAll(s)).filter(visible);"
-                + "const confirm=scoped('button,uni-button,[role=button],view,uni-view,div,span')"
+                + "const confirm=dialogs.flatMap(d=>Array.from(d.querySelectorAll('button,uni-button,[role=button],view,uni-view,div,span'))).filter(visible)"
                 + ".find(e=>/^(确定|确认)$/.test(clean(e))&&!e.disabled);"
-                + "if(confirm&&window.__pkTaskActionPending){window.__pkTaskActionPending='';confirm.click();return 'retry|confirmed';}"
+                + "if(confirm&&window.__pkTaskActionPending){const task=window.__pkTaskActionPending;"
+                + "window.__pkTaskActionPending='';window.__pkTaskAwaitingVerification=task;confirm.click();return 'retry|confirmed';}"
                 + "const action=scoped('button,uni-button,[role=button],view,uni-view,div,span')"
                 + ".find(e=>/^(完成|领取|领取奖励|提交)$/.test(clean(e))&&!e.disabled);"
-                + "if(action&&window.__pkAcceptedTaskSelection){const label=clean(action);"
-                + "window.__pkAcceptedTaskSelection='';window.__pkTaskActionPending=label;action.click();return 'clicked|'+label;}"
+                + "if(action&&window.__pkAcceptedTaskSelection){const task=window.__pkAcceptedTaskSelection;"
+                + "window.__pkAcceptedTaskSelection='';window.__pkTaskActionPending=task;"
+                + "window.__pkTaskAwaitingVerification=task;action.click();return 'action_clicked|'+task;}"
                 + "const acceptedTab=all('.task-tab,[role=tab],.uni-tab-item,view,uni-view,button,uni-button')"
                 + ".find(e=>clean(e).startsWith('已接受的任务'));"
                 + "if(acceptedTab&&!window.__pkAcceptedTabOpened){window.__pkAcceptedTabOpened=true;acceptedTab.click();return 'retry|accepted_tab';}"
@@ -3635,6 +3720,11 @@ final class AutomationCoordinator {
                 + "const isGreen=values.some(c=>c[1]>80&&c[1]>c[0]*1.22&&c[1]>c[2]*1.08);"
                 + "const round=(r.width>=5&&r.width<=30&&r.height>=5&&r.height<=30&&Math.abs(r.width-r.height)<=5);"
                 + "return isGreen&&round&&(/dot|point|status|success|finish|complete|ok/i.test(n.className||'')||parseFloat(cs.borderRadius)>=r.width*.35)};"
+                + "const awaiting=window.__pkTaskAwaitingVerification||'';if(awaiting){"
+                + "const still=tasks.some(e=>{const t=clean(e);const same=t.includes(awaiting)||awaiting.includes(t);"
+                + "return same&&Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green)});"
+                + "if(!still){window.__pkTaskAwaitingVerification='';window.__pkTaskActionPending='';"
+                + "return 'completed_verified|'+awaiting;}return 'retry|completion_pending';}"
                 + "const completed=tasks.find(e=>Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green));"
                 + "if(completed){const name=clean(completed);window.__pkAcceptedTaskSelection=name;"
                 + "completed.scrollIntoView({block:'center'});completed.click();return 'task_selected|'+name;}"
@@ -3643,12 +3733,11 @@ final class AutomationCoordinator {
                 + "if(close)close.click();return 'done';}return 'retry|missing_accepted_list';})()";
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
-            if (result.startsWith("clicked|")) {
+            if (result.startsWith("completed_verified|")) {
                 RuntimeState state = states[accountIndex];
-                state.completableCompletedCount++;
-                state.completableEmptyStableChecks = 0;
-                updateState(accountIndex, "已处理可完成任务："
-                        + result.substring("clicked|".length()));
+                activeCompletableEvidence(state).recordCompleted();
+                updateState(accountIndex, "已确认领取可完成任务："
+                        + result.substring("completed_verified|".length()));
                 if (attempt < maxAttempts) {
                     postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
                             accountIndex, view, continuation, attempt + 1,
@@ -3657,9 +3746,20 @@ final class AutomationCoordinator {
                     markCompletableTimeoutAndContinue(accountIndex, continuation,
                             "达到最大操作次数，尚未完成最终复核");
                 }
+            } else if (result.startsWith("action_clicked|")) {
+                updateState(accountIndex, "已点击领取，正在等待确认任务从可完成列表消失："
+                        + result.substring("action_clicked|".length()));
+                if (attempt < maxAttempts) {
+                    postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
+                            accountIndex, view, continuation, attempt + 1,
+                            maxAttempts), 1_200L);
+                } else {
+                    markCompletableTimeoutAndContinue(accountIndex, continuation,
+                            "已点击领取，但未获得页面移除任务的证据");
+                }
             } else if (result.startsWith("task_selected|")) {
-                states[accountIndex].completableFoundCount++;
-                states[accountIndex].completableEmptyStableChecks = 0;
+                activeCompletableEvidence(states[accountIndex]).recordFound(
+                        result.substring("task_selected|".length()));
                 updateState(accountIndex, "已选择可完成任务："
                         + result.substring("task_selected|".length()));
                 postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
@@ -3673,11 +3773,10 @@ final class AutomationCoordinator {
                         maxAttempts), 800L);
             } else if ("done".equals(result)) {
                 RuntimeState state = states[accountIndex];
-                state.completableEmptyStableChecks++;
+                int emptyStableChecks = activeCompletableEvidence(state).recordEmptyProbe();
                 if (DailyRoutineVerificationPolicy.completableScanVerified(
-                        state.completableEmptyStableChecks)) {
-                    state.completableScanVerified = true;
-                    state.completableRemainingCount = 0;
+                        emptyStableChecks)) {
+                    activeCompletableEvidence(state).verifyNoRemaining();
                     postTask(accountIndex, continuation, 400L);
                 } else if (attempt < maxAttempts) {
                     updateState(accountIndex, "可完成任务列表首次为空，等待页面稳定后复核");
@@ -3689,7 +3788,10 @@ final class AutomationCoordinator {
                             "列表仅完成一次空结果探测，未达到稳定复核条件");
                 }
             } else {
-                markCompletableTimeoutAndContinue(accountIndex, continuation, result);
+                boolean waitingTimedOut = DailyRoutineVerificationPolicy
+                        .isLoadingTransition(result);
+                markCompletableFailureAndContinue(accountIndex, continuation, result,
+                        waitingTimedOut);
             }
         });
     }
@@ -3697,11 +3799,34 @@ final class AutomationCoordinator {
     private void markCompletableTimeoutAndContinue(int accountIndex, Runnable continuation,
                                                     String detail) {
         RuntimeState state = states[accountIndex];
-        state.completableTimedOut = true;
-        state.dailyRoutineFailureStep = "completable_task_timeout";
-        state.dailyRoutineFailureReason = "领取完成任务奖励超时，已保留失败证据并继续后续阶段："
+        CompletableTaskEvidence evidence = activeCompletableEvidence(state);
+        evidence.timedOut(detail);
+        String message = "领取完成任务奖励超时，已保留失败证据并继续后续阶段："
                 + detail;
-        updateState(accountIndex, state.dailyRoutineFailureReason);
+        if ("main".equals(state.activeCompletablePhase)) {
+            state.dailyRoutineFailureStep = "completable_task_timeout";
+            state.dailyRoutineFailureReason = message;
+        }
+        updateState(accountIndex, message);
+        postTask(accountIndex, continuation, 400L);
+    }
+
+    private void markCompletableFailureAndContinue(int accountIndex, Runnable continuation,
+                                                    String detail, boolean timedOut) {
+        if (timedOut) {
+            markCompletableTimeoutAndContinue(accountIndex, continuation, detail);
+            return;
+        }
+        RuntimeState state = states[accountIndex];
+        CompletableTaskEvidence evidence = activeCompletableEvidence(state);
+        evidence.failed(detail);
+        String message = "领取完成任务奖励扫描失败，已保留诊断并继续后续阶段："
+                + detail;
+        if ("main".equals(state.activeCompletablePhase)) {
+            state.dailyRoutineFailureStep = "completable_task_scan_failed";
+            state.dailyRoutineFailureReason = message;
+        }
+        updateState(accountIndex, message);
         postTask(accountIndex, continuation, 400L);
     }
 
@@ -3883,6 +4008,11 @@ final class AutomationCoordinator {
             state.dungeonStartedAt = System.currentTimeMillis();
             state.dungeonLastProgressAt = state.dungeonStartedAt;
             state.dungeonRecoveryAttempts = 0;
+            clearDungeonRuntimeEvidence(state);
+            state.dungeonStartLastFailureStatus = "";
+            state.dungeonStartLastFailureDungeon = "";
+            state.dungeonStartLastFailureReason = "";
+            state.dungeonStartLastFailureEvidenceHistory.clear();
             state.storagePreparedDungeonIndex = -1;
             state.prestigePreparedDungeonIndex = -1;
             state.dungeonDailySignInPrepared = false;
@@ -3891,15 +4021,15 @@ final class AutomationCoordinator {
             state.dailyTaskPageLoaded = false;
             state.dailyTaskAcceptVerified = false;
             state.dailyTaskCandidateCount = -1;
-            state.dailyTaskAcceptedCount = 0;
+            state.dailyTaskAcceptedCount = -1;
             state.dailyTaskNoAcceptStableChecks = 0;
             state.dailyTaskAcceptTimedOut = false;
-            state.completableScanVerified = false;
-            state.completableFoundCount = 0;
-            state.completableCompletedCount = 0;
-            state.completableRemainingCount = -1;
-            state.completableEmptyStableChecks = 0;
-            state.completableTimedOut = false;
+            String evidenceRunId = state.dailyRoutineMode ? state.dailyRoutineRunId
+                    : "dungeon_queue:" + state.startedAt;
+            state.mainCompletableEvidence.start(evidenceRunId,
+                    state.dailyRoutineMode ? "daily_main" : "dungeon_main");
+            state.recoveryCompletableEvidence.reset();
+            state.activeCompletablePhase = "main";
             state.skippedDungeons.clear();
             host.onAutomationChanged();
             host.prepareAutomation(accountIndex, false);
@@ -4686,7 +4816,6 @@ final class AutomationCoordinator {
         state.updatedAt = System.currentTimeMillis();
         state.awaitingTempleConfirmation = false;
         state.confirmationDeadlineAt = 0L;
-        clearDungeonRuntimeEvidence(state);
         if ("error".equals(status)) {
             host.captureAutomationFailure(accountIndex, task, message);
         } else if ("ok".equals(status)) {
@@ -4863,6 +4992,14 @@ final class AutomationCoordinator {
         long dungeonLastProgressAt;
         int dungeonRecoveryAttempts;
         String dungeonLastEvidence = "";
+        final DungeonStartEvidenceTracker dungeonStartEvidenceTracker =
+                new DungeonStartEvidenceTracker();
+        String dungeonStartVerificationStatus = "not_started";
+        String dungeonStartVerificationDungeon = "";
+        String dungeonStartLastFailureStatus = "";
+        String dungeonStartLastFailureDungeon = "";
+        String dungeonStartLastFailureReason = "";
+        final List<String> dungeonStartLastFailureEvidenceHistory = new ArrayList<>();
         final Set<String> skippedDungeons = new LinkedHashSet<>();
         boolean awaitingTempleConfirmation;
         String confirmationMessage = "";
@@ -4886,15 +5023,12 @@ final class AutomationCoordinator {
         boolean dailyTaskPageLoaded;
         boolean dailyTaskAcceptVerified;
         int dailyTaskCandidateCount = -1;
-        int dailyTaskAcceptedCount;
+        int dailyTaskAcceptedCount = -1;
         int dailyTaskNoAcceptStableChecks;
         boolean dailyTaskAcceptTimedOut;
-        boolean completableScanVerified;
-        int completableFoundCount;
-        int completableCompletedCount;
-        int completableRemainingCount = -1;
-        int completableEmptyStableChecks;
-        boolean completableTimedOut;
+        final CompletableTaskEvidence mainCompletableEvidence = new CompletableTaskEvidence();
+        final CompletableTaskEvidence recoveryCompletableEvidence = new CompletableTaskEvidence();
+        String activeCompletablePhase = "main";
         String dailyRoutineFailureStep = "";
         String dailyRoutineFailureReason = "";
         boolean captureAutoAttackEnabled;
