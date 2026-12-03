@@ -38,10 +38,16 @@ final class AfkApiClient {
     static final class Session {
         final String token;
         final String userId;
+        final String mainPetId;
 
         Session(String token, String userId) {
+            this(token, userId, "");
+        }
+
+        Session(String token, String userId, String mainPetId) {
             this.token = token == null ? "" : token.trim();
             this.userId = userId == null ? "" : userId.trim();
+            this.mainPetId = mainPetId == null ? "" : mainPetId.trim();
         }
 
         boolean isValid() {
@@ -62,6 +68,8 @@ final class AfkApiClient {
         int bagItemTotal = -1;
         int warehouseItemKinds = -1;
         int warehouseItemTotal = -1;
+        int unusedEquipmentCount = -1;
+        int equippedEquipmentCount = -1;
         String mainPetName = "";
         int skillCount = -1;
         String recommendedSkillName = "";
@@ -83,6 +91,8 @@ final class AfkApiClient {
             result.put("bagItemTotal", bagItemTotal);
             result.put("warehouseItemKinds", warehouseItemKinds);
             result.put("warehouseItemTotal", warehouseItemTotal);
+            result.put("unusedEquipmentCount", unusedEquipmentCount);
+            result.put("equippedEquipmentCount", equippedEquipmentCount);
             result.put("mainPetName", mainPetName);
             result.put("skillCount", skillCount);
             result.put("recommendedSkillName", recommendedSkillName);
@@ -98,9 +108,10 @@ final class AfkApiClient {
                     + "const parsed=JSON.parse(raw);return parsed&&typeof parsed==='object'"
                     + "&&Object.prototype.hasOwnProperty.call(parsed,'value')?parsed.value:parsed;"
                     + "}catch(e){return null;}};"
-                    + "const token=read('app_jwtToken'),uid=read('app_uid');"
+                    + "const token=read('app_jwtToken'),uid=read('app_uid'),user=read('app_user_info');"
                     + "if(!token||!uid)return JSON.stringify({ok:false,reason:'missing_session'});"
-                    + "return JSON.stringify({ok:true,token:String(token),uid:String(uid)});})()";
+                    + "const petId=user&&typeof user==='object'?(user.mainPetId||user.main_pet_id||''):'';"
+                    + "return JSON.stringify({ok:true,token:String(token),uid:String(uid),petId:String(petId)});})()";
 
     private final OkHttpClient client;
 
@@ -135,6 +146,11 @@ final class AfkApiClient {
         endpoints.put("availableTasks", "/api/Task/available/" + session.userId);
         endpoints.put("bag", "/api/Prop/user/" + session.userId + "/position/1");
         endpoints.put("warehouse", "/api/Prop/user/" + session.userId + "/position/2");
+        endpoints.put("unusedEquipment", "/api/Equipment/user/" + session.userId + "/unused");
+        if (session.mainPetId.matches("[0-9]{1,20}")) {
+            endpoints.put("equippedEquipment", "/api/Equipment/pet/" + session.mainPetId
+                    + "/user/" + session.userId);
+        }
         endpoints.put("cloudIdle", "/api/CloudIdle/realtime");
 
         AtomicInteger remaining = new AtomicInteger(endpoints.size());
@@ -214,12 +230,25 @@ final class AfkApiClient {
         JSONObject petInfo = mainPet == null ? null : mainPet.optJSONObject("petInfo");
         if (petInfo != null) {
             result.mainPetName = firstString(petInfo,
-                    "name", "petName", "宠物名称", "名称");
+                    "name", "petName", "宠物名字", "宠物名称", "名称");
             String skillDisplay = firstString(petInfo,
                     "技能显示", "skillDisplay", "skillsDisplay");
             List<String[]> skills = parseSkills(skillDisplay);
             result.skillCount = skills.size();
             result.recommendedSkillName = recommendedSkill(skills);
+        }
+
+        JSONObject unusedEquipment = asObject(responses.get("unusedEquipment"));
+        JSONArray unusedEquipmentData = unusedEquipment == null
+                ? null : unusedEquipment.optJSONArray("data");
+        if (unusedEquipmentData != null) {
+            result.unusedEquipmentCount = unusedEquipmentData.length();
+        }
+        JSONObject equippedEquipment = asObject(responses.get("equippedEquipment"));
+        JSONArray equippedEquipmentData = equippedEquipment == null
+                ? null : equippedEquipment.optJSONArray("data");
+        if (equippedEquipmentData != null) {
+            result.equippedEquipmentCount = equippedEquipmentData.length();
         }
 
         JSONObject accepted = asObject(responses.get("acceptedTasks"));

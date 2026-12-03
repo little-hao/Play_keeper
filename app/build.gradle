@@ -15,9 +15,9 @@ android {
         applicationId 'com.local.sgplaykeeper'
         minSdk 26
         targetSdk 35
-        // Formal Android release promoted from the verified v2.0.9-rc3 candidate.
-        versionCode 2000903
-        versionName '2.0.9'
+        // SG page compatibility candidate with read-only equipment evidence.
+        versionCode 2001001
+        versionName '2.0.10-rc1'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
@@ -90,7 +90,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2000903)
+            output.versionCode.set(2001001)
         }
     }
 }

@@ -1573,6 +1573,8 @@ function renderDevices() {
         `可完成 ${Number(apiObservation.completableTaskCount) >= 0 ? apiObservation.completableTaskCount : "--"}`,
         `可接 ${Number(apiObservation.availableTaskCount) >= 0 ? apiObservation.availableTaskCount : "--"}`,
         `背包 ${Number(apiObservation.bagItemKinds) >= 0 ? `${apiObservation.bagItemKinds}类` : "--"}`,
+        `未穿戴装备 ${Number(apiObservation.unusedEquipmentCount) >= 0 ? `${apiObservation.unusedEquipmentCount}件` : "--"}`,
+        `主宠已穿戴 ${Number(apiObservation.equippedEquipmentCount) >= 0 ? `${apiObservation.equippedEquipmentCount}件` : "--"}`,
         apiObservation.recommendedSkillName ? `建议技能 ${apiObservation.recommendedSkillName}` : ""
       ].filter(Boolean);
       apiObservationStatus.textContent = `${apiObservation.status === "ok" ? "接口观察完成" : "接口观察部分完成"}`

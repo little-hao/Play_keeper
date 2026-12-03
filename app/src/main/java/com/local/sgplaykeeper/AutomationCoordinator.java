@@ -821,7 +821,8 @@ final class AutomationCoordinator {
                 return;
             }
             AfkApiClient.Session credentials = new AfkApiClient.Session(
-                    session.optString("token", ""), session.optString("uid", ""));
+                    session.optString("token", ""), session.optString("uid", ""),
+                    session.optString("petId", ""));
             // Remove the token-bearing object reference before any telemetry is assembled.
             session = null;
             if (!credentials.isValid()) {

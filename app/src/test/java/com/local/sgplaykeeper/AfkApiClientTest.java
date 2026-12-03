@@ -30,6 +30,8 @@ public final class AfkApiClientTest {
         assertEquals(8, result.bagItemTotal);
         assertEquals(1, result.warehouseItemKinds);
         assertEquals(9, result.warehouseItemTotal);
+        assertEquals(2, result.unusedEquipmentCount);
+        assertEquals(1, result.equippedEquipmentCount);
         assertEquals("伪暗天使", result.mainPetName);
         assertEquals(3, result.skillCount);
         assertEquals("如影随形", result.recommendedSkillName);
@@ -68,7 +70,8 @@ public final class AfkApiClientTest {
                 .put(new JSONObject().put("mapId", 138))
                 .put(new JSONObject().put("mapId", 150))));
         responses.put("mainPet", new JSONObject().put("success", true).put("petInfo",
-                new JSONObject().put("name", "伪暗天使").put("技能显示",
+                new JSONObject().put("宠物名字", "伪暗天使")
+                        .put("技能显示",
                         "普通攻击|攻击|0|0|false,如影随形|伤害|370|0.2|false,"
                                 + "伪暗之吻|回血|249|0.5|false")));
         responses.put("acceptedTasks", new JSONObject().put("data", new JSONObject()
@@ -82,6 +85,11 @@ public final class AfkApiClientTest {
                 .put(new JSONObject().put("itemName", "曙光印记").put("itemCount", 3)));
         responses.put("warehouse", new JSONArray()
                 .put(new JSONObject().put("itemName", "强化丹A").put("itemCount", 9)));
+        responses.put("unusedEquipment", new JSONObject().put("data", new JSONArray()
+                .put(new JSONObject().put("name", "装备A"))
+                .put(new JSONObject().put("name", "装备B"))));
+        responses.put("equippedEquipment", new JSONObject().put("data", new JSONArray()
+                .put(new JSONObject().put("name", "装备C"))));
         responses.put("cloudIdle", new JSONObject().put("isIdle", false));
         return responses;
     }
