@@ -3059,8 +3059,8 @@ final class AutomationCoordinator {
             if (isDungeonTaskCompletionEnabled(accountIndex)
                     && !state.dungeonCompletionTasksPrepared) {
                 updateState(accountIndex, completedMessage + "，正在完成可领取任务");
-                host.prepareAutomation(accountIndex, true);
-                host.openHome(accountIndex);
+                host.prepareAutomation(accountIndex, false);
+                host.openAfk(accountIndex);
                 postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
                         accountIndex, view, () -> {
                             state.dungeonCompletionTasksPrepared = true;
@@ -3689,12 +3689,14 @@ final class AutomationCoordinator {
     private void completeAvailableTasksAfterDungeons(int accountIndex, WebView view,
                                                       Runnable continuation, int attempt,
                                                       int maxAttempts) {
-        String script = "(function(){const visible=e=>{if(!e||e.getClientRects().length===0)return false;"
+        String script = "(function(){if(location.hostname!=='sgplay.cc'||location.pathname!=='/AFK.html'"
+                + "||!/^#\\/hang(?:[/?]|$)/.test(location.hash))return 'retry|waiting_for_afk';"
+                + "const visible=e=>{if(!e||e.getClientRects().length===0)return false;"
                 + "const r=e.getBoundingClientRect();return r.width>0&&r.height>0};"
                 + "const clean=e=>(e?.textContent||'').replace(/\\s+/g,'').trim();"
                 + "const all=s=>Array.from(document.querySelectorAll(s)).filter(visible);"
                 + "const dialogs=all('.task-modal,.task-content,[role=dialog],.uni-popup__wrapper');"
-                + "const content=dialogs.find(e=>/(任务列表|已接受的任务|可完成任务)/.test(clean(e)))||dialogs[dialogs.length-1];"
+                + "const content=dialogs.find(e=>/(任务列表|已接受的任务|可完成任务)/.test(clean(e)));"
                 + "if(!content){const entry=all('[name=\"任务\"],button,uni-button,[role=button],view,uni-view,a,div,span')"
                 + ".filter(e=>(e.getAttribute('name')||'')==='任务'||/^(?:📋)?任务$/.test(clean(e)))"
                 + ".sort((a,b)=>a.getBoundingClientRect().width*a.getBoundingClientRect().height-b.getBoundingClientRect().width*b.getBoundingClientRect().height)[0];"
@@ -3722,6 +3724,7 @@ final class AutomationCoordinator {
                 + "const round=(r.width>=5&&r.width<=30&&r.height>=5&&r.height<=30&&Math.abs(r.width-r.height)<=5);"
                 + "return isGreen&&round&&(/dot|point|status|success|finish|complete|ok/i.test(n.className||'')||parseFloat(cs.borderRadius)>=r.width*.35)};"
                 + "const awaiting=window.__pkTaskAwaitingVerification||'';if(awaiting){"
+                + "if(!tasks.length&&!/(暂无任务|共0个)/.test(clean(content)))return 'retry|completion_pending';"
                 + "const still=tasks.some(e=>{const t=clean(e);const same=t.includes(awaiting)||awaiting.includes(t);"
                 + "return same&&Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green)});"
                 + "if(!still){window.__pkTaskAwaitingVerification='';window.__pkTaskActionPending='';"
@@ -3729,9 +3732,8 @@ final class AutomationCoordinator {
                 + "const completed=tasks.find(e=>Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green));"
                 + "if(completed){const name=clean(completed);window.__pkAcceptedTaskSelection=name;"
                 + "completed.scrollIntoView({block:'center'});completed.click();return 'task_selected|'+name;}"
-                + "if(acceptedTab||clean(content).includes('已接受的任务')){"
-                + "const close=Array.from(content.querySelectorAll('.task-close,.close-btn,[class*=close],[aria-label*=关闭]')).find(visible);"
-                + "if(close)close.click();return 'done';}return 'retry|missing_accepted_list';})()";
+                + "if(window.__pkAcceptedTabOpened&&(tasks.length||/(暂无任务|共0个)/.test(clean(content))))return 'done';"
+                + "return 'retry|missing_accepted_list';})()";
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
             if (result.startsWith("completed_verified|")) {
@@ -3766,6 +3768,10 @@ final class AutomationCoordinator {
                 postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
                         accountIndex, view, continuation, attempt + 1,
                         maxAttempts), 900L);
+            } else if ("retry|waiting_for_afk".equals(result) && attempt == 0) {
+                host.openAfk(accountIndex);
+                postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
+                        accountIndex, view, continuation, attempt + 1, maxAttempts), 2_000L);
             } else if (result.startsWith("retry|") && attempt < maxAttempts) {
                 updateState(accountIndex, "正在等待可完成任务页面："
                         + result.substring("retry|".length()));
@@ -3777,8 +3783,7 @@ final class AutomationCoordinator {
                 int emptyStableChecks = activeCompletableEvidence(state).recordEmptyProbe();
                 if (DailyRoutineVerificationPolicy.completableScanVerified(
                         emptyStableChecks)) {
-                    activeCompletableEvidence(state).verifyNoRemaining();
-                    postTask(accountIndex, continuation, 400L);
+                    verifyTaskScanWithApi(accountIndex, view, continuation);
                 } else if (attempt < maxAttempts) {
                     updateState(accountIndex, "可完成任务列表首次为空，等待页面稳定后复核");
                     postTask(accountIndex, () -> completeAvailableTasksAfterDungeons(
@@ -3794,6 +3799,34 @@ final class AutomationCoordinator {
                 markCompletableFailureAndContinue(accountIndex, continuation, result,
                         waitingTimedOut);
             }
+        });
+    }
+
+    private void verifyTaskScanWithApi(int accountIndex, WebView view, Runnable continuation) {
+        RuntimeState state = states[accountIndex];
+        long epoch = state.epoch.current();
+        CompletableTaskEvidence evidence = activeCompletableEvidence(state);
+        java.util.function.IntConsumer finishScan = remaining -> {
+            if (stopped || !state.busy || !state.epoch.isCurrent(epoch)
+                    || activeCompletableEvidence(state) != evidence) return;
+            if (remaining > 0) {
+                markCompletableTimeoutAndContinue(accountIndex, continuation,
+                        "接口仍显示 " + remaining + " 项可完成任务，网页领取未完全核验");
+                return;
+            }
+            evidence.verifyNoRemaining();
+            postTask(accountIndex, continuation, 400L);
+        };
+        evaluateTask(accountIndex, view, AfkApiClient.SESSION_EXTRACTION_SCRIPT, encoded -> {
+            JSONObject session = decodeObject(encoded);
+            AfkApiClient.Session credentials = session == null ? null : new AfkApiClient.Session(
+                    session.optString("token"), session.optString("uid"));
+            if (credentials == null || !credentials.isValid()) {
+                finishScan.accept(-1);
+                return;
+            }
+            afkApiClient.observeAcceptedTasks(credentials, result ->
+                    handler.post(() -> finishScan.accept(result.completableTaskCount)));
         });
     }
 

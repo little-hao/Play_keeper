@@ -152,7 +152,16 @@ final class AfkApiClient {
                     + "/user/" + session.userId);
         }
         endpoints.put("cloudIdle", "/api/CloudIdle/realtime");
+        observeEndpoints(session, endpoints, callback);
+    }
 
+    void observeAcceptedTasks(Session session, ObservationCallback callback) {
+        observeEndpoints(session, java.util.Collections.singletonMap("acceptedTasks",
+                "/api/Task/accepted/" + session.userId), callback);
+    }
+
+    private void observeEndpoints(Session session, Map<String, String> endpoints,
+                                  ObservationCallback callback) {
         AtomicInteger remaining = new AtomicInteger(endpoints.size());
         Map<String, Object> responses = new LinkedHashMap<>();
         List<String> errors = new ArrayList<>();
@@ -252,7 +261,8 @@ final class AfkApiClient {
         }
 
         JSONObject accepted = asObject(responses.get("acceptedTasks"));
-        if (accepted != null) {
+        if (accepted != null && accepted.optBoolean("success", true)
+                && accepted.opt("data") instanceof JSONObject) {
             result.acceptedTaskCount = countTaskObjects(accepted.opt("data"));
             result.completableTaskCount = countCompletableTasks(accepted.opt("data"));
         }
