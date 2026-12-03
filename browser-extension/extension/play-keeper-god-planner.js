@@ -4,7 +4,7 @@
   if (window.__PK_GOD_PLANNER_V150__) return;
   window.__PK_GOD_PLANNER_V150__ = true;
 
-  const VERSION = "1.8.13";
+  const VERSION = "1.8.15";
   const core = globalThis.PlayKeeperGodPlannerCore;
   if (!core) {
     console.error("[PK God Planner] core 未加载");
@@ -349,6 +349,34 @@
     return JSON.parse(JSON.stringify(state.inventory));
   }
 
+  function previewApiSnapshot(snapshot, mainId, viceId) {
+    if (globalThis.PlayKeeperApiActivity?.blocked()) throw new Error("请先核验上笔API事务");
+    if (snapshot.errors?.length || !Array.isArray(snapshot.data?.pasture) || !Array.isArray(snapshot.data?.bag)) {
+      throw new Error("接口快照不完整，不能生成API规划");
+    }
+    const mapPet = pet => pet ? { ...pet, tierText: pet.tier,
+      tier: core.tierToNumber(pet.tier), cc: pet.growth, source: "api" } : null;
+    const pets = snapshot.data.pasture.map(mapPet);
+    const inventory = Object.fromEntries([...core.EXP_ITEMS, ...core.KEY_ITEMS].map(row => [row.id, 0]));
+    const typeToKey = { "3013": "exp500", "3012": "exp200", "3005": "bookLarge", "3004": "bookMedium", "3003": "bookSmall" };
+    for (const row of snapshot.data.bag) {
+      // API测试预演只计入绑定经验；材料绑定选择尚未验证，绝不计入可执行库存。
+      const key = typeToKey[row.typeId];
+      if (key && row.bound && Number.isInteger(row.count)) inventory[key] += row.count;
+    }
+    const result = core.buildPlan({ mainPet: pets.find(row => String(row.id) === String(mainId)) || null,
+      deputyPet: pets.find(row => String(row.id) === String(viceId)) || null,
+      pasturePets: pets, inventory, config: readConfig() });
+    state.apiPreview = { userId: snapshot.userId, readAt: snapshot.readAt,
+      mainId, viceId, result };
+    saveState();
+    const preview = panelHost.shadowRoot.querySelector(".api-preview");
+    preview.textContent = `API预演（不覆盖DOM锁宠）：账号${snapshot.nickname || snapshot.userId}\n`
+      + result.steps.map(step => step.text).join("\n") + "\n"
+      + [...result.blockers, ...result.warnings].join("\n");
+    return result;
+  }
+
   function scanBag() {
     return storeBagInventory(readVisibleBagInventory());
   }
@@ -599,7 +627,7 @@
       <section class="panel">
         <div class="panel-head"><h3>神宠规划器 v${VERSION}</h3><button class="compact-toggle secondary">收起</button></div>
         <div class="panel-body">
-        <div class="sub">v1.8.13 · 属性页复用与定向读取</div>
+        <div class="sub">v1.8.15 · 接口预演与单步事务测试</div>
         <div class="phase">常用模块按需展开；先准备快照，再启动自动循环。</div>
         <details class="ui-section" open><summary>核心设置</summary><div class="ui-content">
         <div class="grid">
@@ -645,6 +673,7 @@
         <div class="plan-output"></div>
         </div></details>
         <div class="danger-note">自动循环运行前必须锁定主宠、记录背包和牧场，并勾选确认项。</div>
+        <details class="ui-section"><summary>API快照独立预演</summary><pre class="api-preview" style="white-space:pre-wrap;padding:8px">在接口面板读取并选择主副宠后，点击“送入规划器预演”。</pre></details>
         </div>
       </section>`;
     document.documentElement.appendChild(panelHost);
@@ -754,6 +783,7 @@
       buildPlan,
       getState: () => JSON.parse(JSON.stringify(state)),
       getConfig: () => ({ ...config }),
+      previewApiSnapshot,
       core,
     }),
   });

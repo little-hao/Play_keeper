@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Play Keeper 自动捕捉 / 神宠自动合宠",
-  "version": "1.8.13",
-  "description": "口袋宠物 Windows 浏览器工具 v1.8.13：复用稳定属性页并收窄宠物资料扫描范围。",
+  "version": "1.8.15",
+  "description": "口袋宠物 Windows 浏览器工具 v1.8.15：接口规划预演、单次绑定经验补级与无材料合成核验。",
   "permissions": [
     "debugger",
     "tabs"
@@ -24,6 +24,10 @@
       "js": [
         "license-config.js",
         "license-client.js",
+        "afk-read-core.js",
+        "afk-api-transactions.js",
+        "afk-api-activity.js",
+        "afk-read-panel.js",
         "god-planner-core.js",
         "play-keeper-auto-capture.user.js",
         "play-keeper-god-planner.js",

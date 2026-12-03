@@ -1,6 +1,13 @@
 # Play Keeper 浏览器插件
 
-这是 Play Keeper Android App 的附属浏览器功能模块，当前源码版本为 **v1.8.13**。它通过 Chrome 扩展在 `sgplay.cc` 游戏页提供神宠规划、自定义同阶合成升阶、同名宠物事务定位、目标阶主宠自动交接、牧场补级、自动循环、诊断日志和许可证校验。
+这是 Play Keeper Android App 的附属浏览器功能模块，当前测试版为 **v1.8.15**。保留原有DOM捕捉/神宠流程，新增主游戏API快照、独立规划预演、单件绑定经验补级和无材料单次合成。执行前确认实例与消耗，执行后回读核验；结果未知时保留检查点，不自动重试。
+
+- [1.8.15测试包](dist/PlayKeeper-Windows-v1.8.15-api-transactions-test.zip)
+- [使用说明](extension/README-v1.8.15.md)
+- [接口与验收交接](../docs/WINDOWS_V1_8_15_API_TRANSACTIONS.md)
+- [上一版1.8.14只读测试包](dist/PlayKeeper-Windows-v1.8.14-api-read-test.zip)
+
+27项接口自动化测试通过，Mac Chrome读取及补级预演通过；1.8.15真实写入与Windows实机仍待验证。本轮未更新Android或VPS。
 
 ## 目录
 
@@ -13,9 +20,10 @@
 ```bash
 git clone https://github.com/little-hao/Play_keeper.git
 cd Play_keeper
-git switch perf/browser-extension-v1.8.13
+git switch codex/windows-v1.8.15-api-transactions
 node --check browser-extension/extension/background.js
 node browser-extension/extension/tests-god-planner.js
+node --test browser-extension/tests/*.test.cjs
 ```
 
 在 Chrome 打开 `chrome://extensions`，启用开发者模式，选择“加载已解压的扩展程序”，指向 `browser-extension/extension`。
@@ -23,11 +31,10 @@ node browser-extension/extension/tests-god-planner.js
 打包：
 
 ```bash
-chmod +x browser-extension/scripts/package-macos.sh
-browser-extension/scripts/package-macos.sh
+sh browser-extension/scripts/package-api-transactions.sh
 ```
 
-输出位于 `browser-extension/dist/`，该目录不提交 Git。
+输出位于 `browser-extension/dist/`。本分支仅将已核验的1.8.14和1.8.15测试包作为明确指定的发行文件提交；其他本地产物、私有状态和服务器密钥不上传。脚本拒绝覆盖已有测试包，重建前应先比对版本与校验值。
 
 ## 授权与敏感信息
 

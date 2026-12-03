@@ -1,12 +1,15 @@
 "use strict";
 
 importScripts("license-config.js");
+importScripts("afk-read-core.js");
+importScripts("afk-api-transactions.js", "afk-api-journal.js");
+const apiTransactionEngine = new globalThis.PlayKeeperAfkTransactions.Engine({ journal: globalThis.PlayKeeperApiJournal });
 
 const TRUSTED_CLICK_MESSAGE = "pk-auto-capture/trusted-click-v1";
 const TRUSTED_CLICK_PING = "pk-auto-capture/ping-v1";
 const LICENSE_REQUEST_MESSAGE = "pk-license/request-v1";
 const LICENSE_VERIFY_MESSAGE = "pk-license/verify-v1";
-const EXTENSION_VERSION = "1.8.13";
+const EXTENSION_VERSION = "1.8.15";
 const BROWSER_CONTEXT_MESSAGE = "pk-auto-capture/browser-context-v1";
 const FOREGROUND_MESSAGE = "pk-auto-capture/foreground-v1";
 const GAME_URL_RE = /^https?:\/\/(?:www\.)?sgplay\.cc(?:[/:#?]|$)/i;
@@ -53,6 +56,22 @@ async function requestLicense(path, body) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `授权服务器返回 ${response.status}`);
   return result;
+}
+
+async function authorizeApiWrite(message) {
+  if (!LICENSE_CONFIG.enabled) return;
+  if (!await verifyLicenseSignature(message.licenseToken)) throw new Error("许可证验证失败");
+  const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(message.licenseToken.split(".")[0])));
+  if (payload.productId !== LICENSE_CONFIG.productId || payload.installationId !== message.installationId
+      || !Number.isFinite(Number(payload.expiresAt)) || Number(payload.expiresAt) <= Date.now()) {
+    throw new Error("许可证不匹配或已过期");
+  }
+  const version = value => String(value || "0").split(".").map(Number);
+  const current = version(LICENSE_CONFIG.extensionVersion), minimum = version(payload.minVersion);
+  for (let i = 0; i < Math.max(current.length, minimum.length); i++) {
+    if ((current[i] || 0) < (minimum[i] || 0)) throw new Error("请先更新扩展版本");
+    if ((current[i] || 0) > (minimum[i] || 0)) break;
+  }
 }
 
 async function resolveGameTarget(sender) {
@@ -182,6 +201,20 @@ async function bringGameToForeground(sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === globalThis.PlayKeeperAfkTransactions.MESSAGE) {
+    apiTransactionEngine.run(message, sender, chrome.runtime.id, () => authorizeApiWrite(message)).then(
+      (result) => sendResponse({ ok: true, ...result }),
+      (error) => sendResponse({ ok: false, error: error?.message || "接口事务未完成" }),
+    );
+    return true;
+  }
+  if (message?.type === globalThis.PlayKeeperAfkRead.MESSAGE) {
+    globalThis.PlayKeeperAfkRead.handle(message, sender, chrome.runtime.id).then(
+      (snapshot) => sendResponse({ ok: true, snapshot }),
+      () => sendResponse({ ok: false, error: "读取失败：请确认主游戏登录账号，或稍后重试" }),
+    );
+    return true;
+  }
   if (message?.type === BROWSER_CONTEXT_MESSAGE) {
     browserContext(sender).then(
       (context) => sendResponse({ ok: true, context }),

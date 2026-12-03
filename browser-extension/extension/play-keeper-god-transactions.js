@@ -4,7 +4,7 @@
   if (window.__PK_GOD_TRANSACTIONS_V150__) return;
   window.__PK_GOD_TRANSACTIONS_V150__ = true;
 
-  const VERSION = "1.8.13";
+  const VERSION = "1.8.15";
   const TRUSTED_CLICK_MESSAGE = "pk-auto-capture/trusted-click-v1";
   const TRUSTED_CLICK_PING = "pk-auto-capture/ping-v1";
   const BROWSER_CONTEXT_MESSAGE = "pk-auto-capture/browser-context-v1";
@@ -605,6 +605,7 @@
   }
 
   async function trustedClick(element, label) {
+    globalThis.PlayKeeperApiActivity?.assertDomAllowed();
     if (!isInteractable(element)) throw new Error(`${label}：目标不可点击或已离开页面`);
     await requireValidLicense();
     logEvent("trusted-click/request", { label, target: elementDiagnostic(element) });
@@ -1285,6 +1286,7 @@
   }
 
   function begin(name) {
+    globalThis.PlayKeeperApiActivity?.assertDomAllowed();
     if (runtime.running) throw new Error(`已有事务执行中：${runtime.lastAction}`);
     runtime.running = true;
     runtime.lastAction = name;
@@ -3641,6 +3643,7 @@
   }
 
   async function startAutoLoop(maxCycles, maxSynthesisRetries) {
+    globalThis.PlayKeeperApiActivity?.assertDomAllowed();
     if (runtime.autoRunning || runtime.running) return;
     requireConfirmation();
     const state = planner.getState();

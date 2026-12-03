@@ -15,6 +15,11 @@ PACKAGE_FILES=(
   play-keeper-auto-capture.user.js
   play-keeper-god-planner.js
   play-keeper-god-transactions.js
+  afk-read-core.js
+  afk-read-panel.js
+  afk-api-transactions.js
+  afk-api-journal.js
+  afk-api-activity.js
   "README-v${VERSION}.md"
 )
 
