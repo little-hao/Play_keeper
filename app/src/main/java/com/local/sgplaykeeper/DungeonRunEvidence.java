@@ -40,7 +40,7 @@ final class DungeonRunEvidence {
     }
 
     boolean confirmsStarted() {
-        return selectedDungeon && reliableSignalCount() >= 2;
+        return selectedDungeon && (stopControl || runningState || progressMarker);
     }
 
     Outcome outcome() {

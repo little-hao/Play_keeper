@@ -8,6 +8,21 @@ import java.util.Arrays;
 import java.util.List;
 
 public final class EquipmentListingReconcilerTest {
+    @Test
+    public void reconcilesGloryAndBothCardsAcrossThreeBatches() {
+        List<String> items = Arrays.asList(
+                EquipmentListingReconciler.GLORY_BLACK_WHITE_PRESET.split(","));
+        assertEquals(12, items.size());
+        int start = 0;
+        for (int size : new int[]{5, 5, 2}) {
+            EquipmentListingReconciler.Result result = EquipmentListingReconciler.reconcile(
+                    items, start, items.subList(start, start + size));
+            assertEquals(size, result.activeCount());
+            start += size;
+            assertEquals(start, result.resumeIndex);
+        }
+    }
+
     private static final List<String> ITEMS = Arrays.asList(
             "装备1", "装备2", "装备3", "装备4", "装备5", "装备6");
 

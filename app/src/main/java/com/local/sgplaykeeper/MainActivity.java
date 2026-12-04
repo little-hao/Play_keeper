@@ -926,6 +926,9 @@ public final class MainActivity extends Activity {
         equipmentItems.setHint(AutomationCoordinator.DEFAULT_EQUIPMENT_ITEMS);
         equipmentItems.setText(automationCoordinator.equipmentItemsText(accountIndex));
         form.addView(equipmentItems, formFieldParams());
+        form.addView(makeButton("填入盛世辉煌＋黑白卡（12件）", view ->
+                equipmentItems.setText(EquipmentListingReconciler.GLORY_BLACK_WHITE_PRESET)),
+                automationActionParams());
 
         form.addView(formLabel("装备单价（默认920金币）"));
         EditText equipmentPrice = new EditText(this);

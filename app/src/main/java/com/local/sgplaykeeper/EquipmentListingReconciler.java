@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Set;
 
 final class EquipmentListingReconciler {
+    static final String GLORY_BLACK_WHITE_PRESET = "卓越之剑(+5),麒麟铠甲,天使光芒,霓裳羽翼,花之恋(+5),普拉朵之链(+5),紫晶手链,祈祷之靴(+5),百魅魔戒,灵巧之帽,恶魔之角（黑）,恶魔之角（白）";
+
     static final class Result {
         final Set<String> activeNames;
         final int resumeIndex;

@@ -16,8 +16,8 @@ android {
         minSdk 26
         targetSdk 35
         // SG page compatibility candidate with read-only equipment evidence.
-        versionCode 2001001
-        versionName '2.0.10-rc1'
+        versionCode 2001002
+        versionName '2.0.10-rc2'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
     }
@@ -90,7 +90,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2001001)
+            output.versionCode.set(2001002)
         }
     }
 }

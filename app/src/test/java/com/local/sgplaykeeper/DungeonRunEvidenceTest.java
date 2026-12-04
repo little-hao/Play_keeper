@@ -13,8 +13,9 @@ public class DungeonRunEvidenceTest {
         assertTrue(new DungeonRunEvidence(true, false, true, false, false).confirmsStarted());
     }
 
-    @Test public void disabledStartConfirmsSelectedDungeon() {
-        assertTrue(new DungeonRunEvidence(true, false, false, true, false).confirmsStarted());
+    @Test public void disabledStartWaitsForRunningEvidence() {
+        assertFalse(new DungeonRunEvidence(true, false, false, true, false).confirmsStarted());
+        assertTrue(new DungeonRunEvidence(true, true, false, true, false).confirmsStarted());
     }
 
     @Test public void runningSignalWithoutSelectedDungeonIsRejected() {

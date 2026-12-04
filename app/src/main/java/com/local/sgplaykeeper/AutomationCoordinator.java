@@ -3488,6 +3488,7 @@ final class AutomationCoordinator {
 
     private void clickDungeonStart(int accountIndex, WebView view, String dungeon,
                                    boolean manual, int attempt) {
+        boolean worldBoss = WorldBossSchedule.isWorldBoss(dungeon);
         String dungeonLiteral = JSONObject.quote(dungeon);
         String script = "(function(){const visible=e=>e&&e.getClientRects().length>0;"
                 + "const clean=e=>(e?.textContent||'').replace(/\\s+/g,'');"
@@ -3495,11 +3496,14 @@ final class AutomationCoordinator {
                 + "const root=select?.closest('.hang-config,.afk-config,.config-card,.card,section,form')||select?.parentElement?.parentElement||document;"
                 + "const controls=Array.from(root.querySelectorAll('button,[role=button],uni-button,view')).filter(visible);"
                 + "if(controls.some(e=>/停止挂机|停止副本/.test(clean(e))))return 'running';"
-                + "const start=controls.find(e=>clean(e).includes('开始挂机'));"
+                + "const start=controls.find(e=>/开始挂机|开始挑战|^挑战$/.test(clean(e)));"
                 + "if(!start)return 'missing';"
+                + "if(!select||!(select.selectedOptions[0]?.textContent||'').includes("
+                + dungeonLiteral + "))return 'selection_changed';"
                 + "if(start.disabled||start.getAttribute('aria-disabled')==='true'){"
-                + "start.disabled=false;start.removeAttribute('disabled');start.removeAttribute('aria-disabled');"
-                + "start.classList.remove('disabled','is-disabled');start.click();return 'forced_clicked';}"
+                + (worldBoss ? "return 'start_disabled';}" :
+                  "start.disabled=false;start.removeAttribute('disabled');start.removeAttribute('aria-disabled');"
+                + "start.classList.remove('disabled','is-disabled');start.click();return 'forced_clicked';}")
                 + "start.click();return 'clicked';})()";
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
@@ -3507,6 +3511,7 @@ final class AutomationCoordinator {
                 postTask(accountIndex, () -> verifyDungeonStarted(
                         accountIndex, view, dungeon, manual, 0), 500L);
             } else if ("clicked".equals(result) || "forced_clicked".equals(result)) {
+                if (worldBoss) updateState(accountIndex, dungeon + "已点击开始，等待运行证据");
                 if ("forced_clicked".equals(result)) {
                     updateState(accountIndex, dungeon
                             + "仅有普通攻击，已绕过网站错误的禁用状态并尝试启动");
@@ -3517,8 +3522,10 @@ final class AutomationCoordinator {
                 postTask(accountIndex, () -> clickDungeonStart(
                         accountIndex, view, dungeon, manual, attempt + 1), 700L);
             } else {
-                finish(accountIndex, states[accountIndex].task, "error",
-                        "未找到" + dungeon + "“开始挂机”按钮", manual);
+                String reason = dungeon + "启动前检查失败：" + result;
+                if (worldBoss) continueAfterDungeonVerificationFailure(
+                        accountIndex, dungeon, manual, reason);
+                else finish(accountIndex, states[accountIndex].task, "error", reason, manual);
             }
         });
     }
@@ -3545,13 +3552,23 @@ final class AutomationCoordinator {
             state.dungeonStartEvidenceTracker.record(
                     state.dungeonRecoveryAttempts, attempt, evidence);
             state.dungeonLastEvidence = state.dungeonStartEvidenceTracker.diagnostic();
-            if (evidence.confirmsStarted()) {
+            boolean worldBoss = WorldBossSchedule.isWorldBoss(dungeon);
+            boolean confirmed = worldBoss
+                    ? evidence.selectedDungeon && evidence.stopControl
+                    : evidence.confirmsStarted();
+            if (confirmed) {
                 state.dungeonStartVerificationStatus = "confirmed_started";
                 markDungeonStarted(accountIndex, view, dungeon, manual);
-            } else if (attempt < 6) {
+            } else if (attempt < (worldBoss ? 18 : 6)) {
                 postTask(accountIndex, () -> verifyDungeonStarted(
                         accountIndex, view, dungeon, manual, attempt + 1), 1_500L);
             } else {
+                if (worldBoss) {
+                    state.dungeonStartVerificationStatus = "unconfirmed";
+                    continueAfterDungeonVerificationFailure(accountIndex, dungeon, manual,
+                            dungeon + "启动点击后未确认运行；" + state.dungeonLastEvidence);
+                    return;
+                }
                 if (state.dungeonRecoveryAttempts < DUNGEON_MAX_RECOVERY_ATTEMPTS) {
                     state.dungeonRecoveryAttempts++;
                     state.dungeonStarted = false;

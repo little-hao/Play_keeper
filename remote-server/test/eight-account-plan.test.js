@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EightAccountPlan, EQUIPMENT_ITEMS, resolveEightAccountRoute } from "../eight-account-plan.js";
+import { readFileSync } from "node:fs";
+import { EightAccountPlan, resolveEightAccountRoute } from "../eight-account-plan.js";
 
 const d1 = "PK-DEVICE111111";
 const d2 = "PK-DEVICE222222";
@@ -67,13 +68,17 @@ test("uses separate equipment and resource prices with per-account return maps",
     && action.accountLabel === "hao7").parameters.map, "绘画小屋");
 });
 
-test("runs all eight relay legs and returns the equipment to hao", () => {
+test("relays the 12-piece Glory and Black/White preset through all eight legs back to hao", () => {
+  const dashboard = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const items = dashboard.match(/glory_black_white: "([^"]+)"/)[1].split(",");
+  assert.equal(new Set(items).size, 12);
+  assert.deepEqual(items.slice(-2), ["恶魔之角（黑）", "恶魔之角（白）"]);
   const actions = [];
   let clock = 1_000;
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => clock });
-  plan.start(route());
+  plan.start(route(), { items });
   assert.equal(actions[0].command, "configure_equipment_transfer");
-  assert.deepEqual(actions[0].parameters.items, EQUIPMENT_ITEMS);
+  assert.deepEqual(actions[0].parameters.items, items);
 
   for (let leg = 0; leg < 8; leg += 1) {
     const seller = route()[leg];
@@ -123,6 +128,9 @@ test("runs all eight relay legs and returns the equipment to hao", () => {
   }
 
   const result = plan.snapshot();
+  const configurations = actions.filter(action => action.command === "configure_equipment_transfer");
+  assert.equal(configurations.length, 16);
+  for (const configuration of configurations) assert.deepEqual(configuration.parameters.items, items);
   assert.equal(result.status, "success");
   assert.equal(result.history.length, 8);
   assert.equal(result.history[0].seller, "hao");
