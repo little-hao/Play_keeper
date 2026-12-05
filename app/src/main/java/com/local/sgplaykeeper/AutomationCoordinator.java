@@ -139,6 +139,7 @@ final class AutomationCoordinator {
     private static final String PREF_INVENTORY_LAST = "automation_inventory_last_";
     private static final String PREF_INVENTORY_STATUS = "automation_inventory_status_";
     private static final String PREF_INVENTORY_COUNTS = "automation_inventory_counts_";
+    private static final String PREF_INVENTORY_ERROR = "automation_inventory_error_";
 
     private enum PetEquipmentNext {
         SELL_TO_EXCHANGE,
@@ -600,6 +601,7 @@ final class AutomationCoordinator {
         state.updatedAt = state.startedAt;
         state.manualRun = false;
         state.orientationRecoveryClicked = false;
+        state.sellerCleanupReloaded = false;
         host.onAutomationChanged();
         WebView view;
         try {
@@ -609,6 +611,7 @@ final class AutomationCoordinator {
             return;
         }
         host.prepareAutomation(accountIndex, true);
+        host.openHome(accountIndex);
         List<String> items = parseEquipmentItems(equipmentItemsText(accountIndex));
         postTask(accountIndex, () -> preparePetEquipment(accountIndex, view, items, true,
                 PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE, false, 0), 1_800L);
@@ -1061,6 +1064,8 @@ final class AutomationCoordinator {
                 PREF_INVENTORY_LAST + accountIndex, 0L));
         automation.put("inventoryStatus", preferences.getString(
                 PREF_INVENTORY_STATUS + accountIndex, "pending"));
+        automation.put("inventoryError", preferences.getString(
+                PREF_INVENTORY_ERROR + accountIndex, ""));
         try {
             automation.put("inventoryCounts", new JSONObject(preferences.getString(
                     PREF_INVENTORY_COUNTS + accountIndex, "{}")));
@@ -1148,7 +1153,8 @@ final class AutomationCoordinator {
                     continue;
                 }
                 long inventoryLast = preferences.getLong(PREF_INVENTORY_LAST + i, 0L);
-                if (now - inventoryLast >= INVENTORY_CHECK_INTERVAL_MS) {
+                if (now - Math.max(inventoryLast, states[i].inventoryAttemptAt)
+                        >= INVENTORY_CHECK_INTERVAL_MS) {
                     runInventorySnapshot(i, false, false, null);
                     continue;
                 }
@@ -1247,19 +1253,22 @@ final class AutomationCoordinator {
                                      boolean manual, int attempt) {
         if (!isPetEquipmentStepActive(accountIndex, next)) return;
         String action = equip ? "一键穿装备" : "一键脱装备";
+        boolean sellerCleanup = next == PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE;
         String script = "(function(){"
                 + "const visible=e=>e&&e.getClientRects().length>0;"
                 + "const clean=e=>(e?.textContent||'').replace(/\\s+/g,'');"
                 + orientationRecoveryScript(accountIndex)
+                + SELLER_WEAR_COUNT_SCRIPT
+                + "const perform=e=>{const before=filled();e.click();return 'action_clicked|'+before;};"
                 + "const direct=document.querySelector(" + JSONObject.quote(
                         equip ? ".chuan-btn" : ".tuo-btn") + ");"
-                + "if(visible(direct)){direct.click();return 'action_clicked';}"
+                + "if(visible(direct))return perform(direct);"
                 + "const all=Array.from(document.querySelectorAll('[name],[aria-label],[title],button,[role=button],uni-button,a,view,div,span')).filter(visible);"
                 + "const exact=(e,label)=>(e.getAttribute('name')||'').trim()===label"
                 + "||(e.getAttribute('aria-label')||'').trim()===label"
                 + "||(e.getAttribute('title')||'').trim()===label||clean(e)===label;"
                 + "const action=all.find(e=>exact(e," + JSONObject.quote(action) + "));"
-                + "if(action){action.click();return 'action_clicked';}"
+                + "if(action)return perform(action);"
                 + "const pet=all.find(e=>exact(e,'宠物资料'));"
                 + "if(pet){pet.click();return 'pet_clicked';}"
                 + "const game=all.find(e=>exact(e,'进入主游戏'));"
@@ -1274,15 +1283,29 @@ final class AutomationCoordinator {
                     || "orientation_waiting".equals(result)) {
                 states[accountIndex].orientationRecoveryClicked = true;
                 host.prepareAutomation(accountIndex, true);
-                if (attempt < MANUAL_RECOVERY_ATTEMPTS) {
+                if (sellerCleanup && attempt >= 5 && !states[accountIndex].sellerCleanupReloaded) {
+                    states[accountIndex].sellerCleanupReloaded = true;
+                    updateState(accountIndex, "卖方收尾／横屏恢复：重新载入主游戏并复查穿戴页面");
+                    host.openHome(accountIndex);
+                    postTask(accountIndex, () -> preparePetEquipment(
+                            accountIndex, host.requireWebView(accountIndex), items, equip,
+                            next, manual, attempt + 1), 4_000L);
+                } else if (attempt < MANUAL_RECOVERY_ATTEMPTS) {
                     updateState(accountIndex, "正在等待桌面横屏画面稳定");
                     postTask(accountIndex, () -> preparePetEquipment(
                             accountIndex, view, items, equip, next, manual, attempt + 1), 1_500L);
                 } else {
                     finish(accountIndex, states[accountIndex].task, "error",
-                            "横屏提示30秒后仍未恢复，已暂停等待手动介入", manual);
+                            (next == PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE ? "卖方收尾／" : "")
+                                    + "横屏恢复失败（" + result + "），已暂停等待手动介入", manual);
                 }
-            } else if ("action_clicked".equals(result)) {
+            } else if (result.startsWith("action_clicked|")) {
+                if (sellerCleanup) {
+                    int before = Integer.parseInt(result.substring("action_clicked|".length()));
+                    postTask(accountIndex, () -> verifySellerWear(accountIndex, view, items,
+                            before, 0), 900L);
+                    return;
+                }
                 updateState(accountIndex, equip ? "已执行一键穿装备" : "已执行一键脱装备");
                 if (equip) {
                     continueAfterPetEquipmentAction(
@@ -1305,6 +1328,35 @@ final class AutomationCoordinator {
             } else {
                 finish(accountIndex, states[accountIndex].task, "error",
                         "30秒内未找到“宠物资料 → " + action + "”，已保留桌面横屏现场", manual);
+            }
+        });
+    }
+
+    private static final String SELLER_WEAR_COUNT_SCRIPT =
+            "const filled=()=>{const panels=Array.from(document.querySelectorAll('.left-box')).filter(visible);"
+            + "if(panels.length!==1)return -1;const slots=Array.from(panels[0].querySelectorAll('.item'))"
+            + ".filter(e=>/item(?:[1-9]|1[0-2])(?:\\s|$)/.test(e.className||''));"
+            + "if(slots.length<10)return -1;return slots.filter(e=>{const img=e.querySelector('img[src]');"
+            + "return img&&img.src&&!img.src.includes('/PetInfo/zb04.png');}).length;};";
+
+    private void verifySellerWear(int accountIndex, WebView view, List<String> items,
+                                  int before, int attempt) {
+        PetEquipmentNext next = PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE;
+        if (!isPetEquipmentStepActive(accountIndex, next)) return;
+        String script = "(function(){const visible=e=>e&&e.getClientRects().length>0;"
+                + SELLER_WEAR_COUNT_SCRIPT + "return String(filled());})()";
+        evaluateTask(accountIndex, view, script, encoded -> {
+            if (!isPetEquipmentStepActive(accountIndex, next)) return;
+            int after = Integer.parseInt(decodeString(encoded).matches("-?\\d+")
+                    ? decodeString(encoded) : "-1");
+            if (before >= 0 && after > before) {
+                continueAfterPetEquipmentAction(accountIndex, view, items, next, false);
+            } else if (attempt < 8) {
+                postTask(accountIndex, () -> verifySellerWear(accountIndex, view, items,
+                        before, attempt + 1), 900L);
+            } else {
+                finish(accountIndex, "seller_cleanup", "error",
+                        "卖方收尾／穿戴未验证（装备栏：" + before + " → " + after + "）", false);
             }
         });
     }
@@ -2996,12 +3048,9 @@ final class AutomationCoordinator {
         states[accountIndex].dailyRoutineRunId = "";
         host.prepareAutomation(accountIndex, false);
         host.openAfk(accountIndex);
-        if (isToday(preferences.getLong(PREF_DUNGEON_LAST + accountIndex, 0L))) {
-            String message = "今日副本已完成，已跳过重复副本";
-            startFinalEquipmentAndInventory(accountIndex, manual, message);
-            return;
-        }
         RuntimeState state = states[accountIndex];
+        state.completedDungeonCount = 0;
+        state.dungeonStartLastFailureReason = "";
         state.dungeonIndex = 0;
         state.dungeonStarted = false;
         state.dungeonStartedAt = System.currentTimeMillis();
@@ -3017,16 +3066,6 @@ final class AutomationCoordinator {
         postTask(accountIndex, () -> runDungeonQueue(accountIndex, manual, true), 4_000L);
     }
 
-    private boolean isToday(long timestamp) {
-        if (timestamp <= 0L) return false;
-        Calendar now = Calendar.getInstance();
-        Calendar value = Calendar.getInstance();
-        value.setTimeInMillis(timestamp);
-        return now.get(Calendar.ERA) == value.get(Calendar.ERA)
-                && now.get(Calendar.YEAR) == value.get(Calendar.YEAR)
-                && now.get(Calendar.DAY_OF_YEAR) == value.get(Calendar.DAY_OF_YEAR);
-    }
-
     private void runCurrentDungeon(int accountIndex, WebView view,
                                    boolean manual, int attempt) {
         RuntimeState state = states[accountIndex];
@@ -3034,6 +3073,14 @@ final class AutomationCoordinator {
         List<String> dungeons = parseAutomationItems(
                 dungeonItemsText(accountIndex), 20, "副本");
         if (state.dungeonIndex >= dungeons.size()) {
+            if (!state.dailyRoutineMode && (state.completedDungeonCount == 0
+                    || !state.dungeonStartLastFailureReason.isBlank())) {
+                finish(accountIndex, state.task, "error",
+                        "本轮副本完成证据不足"
+                                + (state.dungeonStartLastFailureReason.isBlank() ? ""
+                                : "：" + state.dungeonStartLastFailureReason), manual);
+                return;
+            }
             String skipped = state.skippedDungeons.isEmpty() ? ""
                     : "；已安全跳过：" + String.join("、", state.skippedDungeons);
             String completedMessage = "副本队列已完成" + skipped;
@@ -3168,6 +3215,7 @@ final class AutomationCoordinator {
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
             if (result.startsWith("completed|")) {
+                state.completedDungeonCount++;
                 updateState(accountIndex, dungeon + "已完成");
                 state.dungeonIndex++;
                 state.dungeonStarted = false;
@@ -4058,6 +4106,7 @@ final class AutomationCoordinator {
             state.updatedAt = state.startedAt;
             state.manualRun = manual;
             state.dungeonIndex = 0;
+            state.completedDungeonCount = 0;
             state.dungeonStarted = false;
             state.dungeonStartedAt = System.currentTimeMillis();
             state.dungeonLastProgressAt = state.dungeonStartedAt;
@@ -4124,8 +4173,20 @@ final class AutomationCoordinator {
 
     private void runInventorySnapshot(int accountIndex, boolean manual, boolean afkRetried,
                                       Runnable completion) {
+        if (!afkRetried && (completion != null || !states[accountIndex].busy)) {
+            states[accountIndex].inventoryAttemptAt = System.currentTimeMillis();
+            preferences.edit().remove(PREF_INVENTORY_LAST + accountIndex)
+                    .remove(PREF_INVENTORY_COUNTS + accountIndex)
+                    .remove(PREF_INVENTORY_ERROR + accountIndex)
+                    .putString(PREF_INVENTORY_STATUS + accountIndex, "pending").apply();
+        }
+        openInventorySnapshot(accountIndex, manual, completion, afkRetried ? 1 : 0);
+    }
+
+    private void openInventorySnapshot(int accountIndex, boolean manual, Runnable completion,
+                                       int attempt) {
         RuntimeState state = states[accountIndex];
-        if (completion == null && !afkRetried) {
+        if (completion == null && attempt == 0) {
             if (state.busy) {
                 if (manual) host.showMessage(accountName(accountIndex) + "脚本正在执行");
                 return;
@@ -4165,17 +4226,14 @@ final class AutomationCoordinator {
             if ("ready".equals(result)) {
                 postTask(accountIndex, () -> readInventorySnapshot(
                         accountIndex, view, manual, completion, 0), 300L);
-            } else if (("opened".equals(result) || "afk_clicked".equals(result))
-                    && !afkRetried) {
-                postTask(accountIndex, () -> runInventorySnapshot(
-                        accountIndex, manual, true, completion), 1_200L);
-            } else if (!afkRetried) {
-                host.openAfk(accountIndex);
-                postTask(accountIndex, () -> runInventorySnapshot(
-                        accountIndex, manual, true, completion), 4_000L);
+            } else if (attempt < 8) {
+                boolean reopen = "missing".equals(result) && attempt == 0;
+                if (reopen) host.openAfk(accountIndex);
+                postTask(accountIndex, () -> openInventorySnapshot(
+                        accountIndex, manual, completion, attempt + 1), reopen ? 4_000L : 1_200L);
             } else {
                 preserveInventorySnapshot(accountIndex, manual, completion,
-                        "暂未读取到挂机辅助背包");
+                        "挂机辅助背包打开失败（" + result + "）");
             }
         });
     }
@@ -4190,7 +4248,8 @@ final class AutomationCoordinator {
                 + "const modal=Array.from(document.querySelectorAll('.pack-modal')).find(visible);"
                 + "if(!modal)return JSON.stringify({status:'loading'});"
                 + "const cells=Array.from(modal.querySelectorAll('.pack-cell'));"
-                + "if(!cells.length)return JSON.stringify({status:'loading'});"
+                + "if(!cells.length&&!/(背包为空|暂无道具|背包中没有(?:道具|物品))/.test(modal.textContent||''))"
+                + "return JSON.stringify({status:'loading'});"
                 + "const counts={};for(const target of targets){let total=0;"
                 + "for(const cell of cells){const name=(cell.querySelector('.pack-name')?.textContent||'').trim();"
                 + "if(name!==target)continue;const text=cell.textContent||'';"
@@ -4213,6 +4272,7 @@ final class AutomationCoordinator {
                         .putLong(PREF_INVENTORY_LAST + accountIndex, now)
                         .putString(PREF_INVENTORY_STATUS + accountIndex, "ok")
                         .putString(PREF_INVENTORY_COUNTS + accountIndex, counts.toString())
+                        .remove(PREF_INVENTORY_ERROR + accountIndex)
                         .apply();
                 closeBackpackModal(view);
                 updateState(accountIndex, "每日背包物资已刷新");
@@ -4232,16 +4292,17 @@ final class AutomationCoordinator {
     private void preserveInventorySnapshot(int accountIndex, boolean manual,
                                            Runnable completion, String reason) {
         preferences.edit()
-                .putLong(PREF_INVENTORY_LAST + accountIndex, System.currentTimeMillis())
-                .putString(PREF_INVENTORY_STATUS + accountIndex, "ok")
+                .remove(PREF_INVENTORY_LAST + accountIndex)
+                .remove(PREF_INVENTORY_COUNTS + accountIndex)
+                .putString(PREF_INVENTORY_STATUS + accountIndex, "error")
+                .putString(PREF_INVENTORY_ERROR + accountIndex, reason)
                 .apply();
-        String message = reason + "，已保留上次快照，可稍后人工刷新";
+        String message = reason + "，本轮背包检查失败";
         updateState(accountIndex, message);
-        host.clearAutomationFailure(accountIndex, "inventory_snapshot");
         if (completion != null) {
             postTask(accountIndex, completion, 450L);
         } else {
-            finish(accountIndex, "inventory_snapshot", "ok", message, manual);
+            finish(accountIndex, "inventory_snapshot", "error", message, manual);
         }
     }
 
@@ -5029,6 +5090,9 @@ final class AutomationCoordinator {
         int lastBattleCount = -1;
         long lastBattleCheckAt;
         boolean orientationRecoveryClicked;
+        boolean sellerCleanupReloaded;
+        long inventoryAttemptAt;
+        int completedDungeonCount;
         int equipmentListedInBatch;
         int equipmentMarketActiveCount;
         final Set<String> equipmentBatchNames = new LinkedHashSet<>();
