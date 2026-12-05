@@ -101,6 +101,7 @@ const previewProfiles = {
   "2560": { maxWidth: 2560, fps: 0.1, label: "超清" }
 };
 const equipmentPresets = {
+  nature_starlight: "潜伏魔刀,精雕圣铠,将军之帽,幻彩猫靴,克隆羽翼,终极之链(+4),神兽手镯,蛇魔戒指(+15),可可石光,魔神钢爪,水瓶座★星澜权杖,天秤座★衡光神戟",
   ephis: "厄菲斯神剑,厄菲斯神铠,厄菲斯神冠,厄菲斯神靴,厄菲斯神链,厄菲斯神戒,厄菲斯神翼,厄菲斯神镯,厄菲斯神玉,厄菲斯神印",
   lover: "柔情方巾·改,轻罗流萤衫·改,逢羡履·改,君我剑·改,佳人之恋·改,三生戒·改,比翼·改,相望镯·改,尾生之泪·改,龙神印记·庆",
   lover_romance: "柔情方巾§恋§,轻罗流萤衫§恋§,逢羡履§恋§,君我剑§恋§,佳人之恋§恋§,三生戒§恋§,比翼§恋§,相望镯§恋§,尾生之泪§恋§",
@@ -239,7 +240,7 @@ elements.startDailyPlan.addEventListener("click", () => {
   const options = readPlanOptions();
   if (!options) return;
   socket.send(JSON.stringify({ type: "plan.start", plan: "eight_account_daily",
-    options }));
+    options: { ...options, claimBeforeReturn: document.querySelector("#planClaimBeforeReturn").checked } }));
   showFeedback("已提交多用户挂机请求，等待服务器确认；不要重复点击", "pending");
 });
 elements.retryDailyPlan.addEventListener("click", () => {

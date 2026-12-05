@@ -228,6 +228,7 @@ export class EightAccountPlan {
     this.state = { ...this.#idleState(), status: "running", runId: crypto.randomUUID(),
       startedAt: now, updatedAt: now, phaseStartedAt: now, legIndex: 0,
       phase: "starting_leg", route: activeRoute.map((entry) => ({ ...entry })), items: [...items],
+      claimBeforeReturn: options.claimBeforeReturn === true,
       fullRoute: fullRoute.map((entry) => ({ ...entry })), skippedDungeonAccounts,
       mainAccountLabel: route[0].accountLabel,
       resourceItems: [...new Set(resourceItems.map((item) => String(item).trim()).filter(Boolean))],
@@ -897,6 +898,11 @@ export class EightAccountPlan {
   }
 
   #command(account, command, parameters) {
+    if (this.state.claimBeforeReturn && ["run_equipment_buy", "run_seller_cleanup",
+      "run_dungeon_sequence", "run_temple_guard", "run_auto_auction", "run_auction_buy"].includes(command)) {
+      parameters = { ...parameters, claimBeforeReturn: true, rewardRunId: this.state.runId,
+        rewardLegIndex: this.state.legIndex };
+    }
     const stepId = `${this.state.runId}:${this.state.legIndex}:${++this.state.stepSequence}`;
     const step = { stepId, deviceId: account.deviceId, accountLabel: account.accountLabel,
       command, accountIndex: parameters?.accountIndex, legIndex: this.state.legIndex,

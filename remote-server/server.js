@@ -398,6 +398,7 @@ function normalizePlanOptions(value) {
   if (reportEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reportEmail)) throw new Error("报告邮箱格式无效");
   return { resourceItems, resourceReserveCount, inventoryItems,
     dungeonItems, routeLabels, equipmentItems, equipmentPrice, resourcePrice,
+    claimBeforeReturn: source.claimBeforeReturn === true,
     returnMap, returnMaps, reportEmail,
     disconnectGraceSeconds, disconnectGraceMs: disconnectGraceSeconds * 1000,
     phaseTimeoutSeconds: Object.fromEntries(Object.entries(phaseTimeouts)
@@ -885,6 +886,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
     const summaries = accessibleSummaries(user);
     const route = resolveAccountRoute(summaries, options.routeLabels);
     return eightAccountPlan.start(route, {
+      claimBeforeReturn: options.claimBeforeReturn === true,
       items: Array.isArray(options.equipmentItems) ? options.equipmentItems : undefined,
       resourceItems: Array.isArray(options.resourceItems) ? options.resourceItems : undefined,
       resourceReserveCount: options.resourceReserveCount,

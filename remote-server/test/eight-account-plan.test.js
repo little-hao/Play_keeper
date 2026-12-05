@@ -76,7 +76,7 @@ test("relays the 12-piece Glory and Black/White preset through all eight legs ba
   const actions = [];
   let clock = 1_000;
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => clock });
-  plan.start(route(), { items });
+  const started = plan.start(route(), { items, claimBeforeReturn: true });
   assert.equal(actions[0].command, "configure_equipment_transfer");
   assert.deepEqual(actions[0].parameters.items, items);
 
@@ -87,6 +87,9 @@ test("relays the 12-piece Glory and Black/White preset through all eight legs ba
       task: "equipment_sell", status: "running", equipmentListedInBatch: 5
     }));
     assert.equal(actions.at(-1).command, "run_equipment_buy");
+    assert.equal(actions.at(-1).parameters.claimBeforeReturn, true);
+    assert.equal(actions.at(-1).parameters.rewardRunId, started.runId);
+    assert.equal(actions.at(-1).parameters.rewardLegIndex, leg);
     assert.equal(actions.at(-1).deviceId, buyer.deviceId);
     plan.onTelemetry(buyer.deviceId, telemetry(buyer.accountIndex, {
       task: "temple", status: "ok", updatedAt: 1_000_000,
@@ -128,6 +131,8 @@ test("relays the 12-piece Glory and Black/White preset through all eight legs ba
   }
 
   const result = plan.snapshot();
+  assert.equal(actions.filter(action => action.command === "run_seller_cleanup"
+    && action.parameters.claimBeforeReturn === true).length, 8);
   const configurations = actions.filter(action => action.command === "configure_equipment_transfer");
   assert.equal(configurations.length, 16);
   for (const configuration of configurations) assert.deepEqual(configuration.parameters.items, items);
@@ -235,7 +240,7 @@ test("restores an interrupted run and resumes from the account holding the equip
   const actions = [];
   let clock = 10_000;
   const first = new EightAccountPlan({ now: () => clock });
-  first.start(route());
+  const started = first.start(route(), { claimBeforeReturn: true });
   first.onTelemetry(d2, telemetry(0, {
     task: "equipment_sell", status: "running", equipmentListedInBatch: 5
   }));
@@ -256,6 +261,8 @@ test("restores an interrupted run and resumes from the account holding the equip
   assert.equal(restored.snapshot().phase, "buyer_running");
   assert.equal(restored.snapshot().route[0].accountLabel, "hao");
   assert.equal(actions.at(-1).command, "run_dungeon_sequence");
+  assert.equal(actions.at(-1).parameters.rewardRunId, started.runId);
+  assert.equal(actions.at(-1).parameters.claimBeforeReturn, true);
   assert.equal(actions.at(-1).accountLabel, "hao1");
   assert.equal(actions.some((action) => action.command === "switch_account"), false);
   assert.equal(restored.snapshot().equipmentHolderLabel, "hao1");
@@ -574,6 +581,21 @@ test("runs only the main account when every small-account dungeon is complete", 
   assert.deepEqual(plan.snapshot().skippedDungeonAccounts,
     ["hao1", "hao2", "hao3", "hao4", "hao5", "hao6", "hao7"]);
   assert.equal(actions.at(-1).command, "run_dungeon_sequence");
+  assert.equal(actions.at(-1).parameters.claimBeforeReturn, undefined);
+});
+
+test("decorates the direct main return when every account already completed dungeons", () => {
+  const actions = [];
+  const today = Date.parse("2026-10-11T10:00:00+08:00");
+  const completeRoute = route().map(account => ({
+    ...account, automation: { dungeonLastRunAt: today - 60_000 }
+  }));
+  const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => today });
+  const started = plan.start(completeRoute, { claimBeforeReturn: true });
+  assert.equal(actions.at(-1).command, "run_auction_buy");
+  assert.equal(actions.at(-1).parameters.claimBeforeReturn, true);
+  assert.equal(actions.at(-1).parameters.rewardRunId, started.runId);
+  assert.equal(actions.some(action => action.command === "run_dungeon_sequence"), false);
 });
 
 test("reduces hao through hao5 completion to hao, hao6, hao7, hao", () => {

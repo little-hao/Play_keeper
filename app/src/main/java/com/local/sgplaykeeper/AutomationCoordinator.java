@@ -929,8 +929,45 @@ final class AutomationCoordinator {
     }
 
     private CompletableTaskEvidence activeCompletableEvidence(RuntimeState state) {
+        if ("relay_return".equals(state.activeCompletablePhase)) return state.relayRewardEvidence;
         return "recovery".equals(state.activeCompletablePhase)
                 ? state.recoveryCompletableEvidence : state.mainCompletableEvidence;
+    }
+
+    void armRelayRewards(int accountIndex, String runId, int legIndex) {
+        RuntimeState state = states[accountIndex];
+        if (!state.busy || !runId.matches("[A-Za-z0-9._:-]{1,100}") || legIndex < 0) return;
+        state.relayRewardEpoch = state.epoch.current();
+        state.relayRewardKey = runId + ":" + legIndex;
+        state.relayRewardAttempted = false;
+    }
+
+    private boolean relayRewardsArmed(RuntimeState state) {
+        return !state.relayRewardKey.isEmpty() && state.epoch.isCurrent(state.relayRewardEpoch);
+    }
+
+    private boolean claimRelayRewardsBeforeReturn(int accountIndex, WebView view, boolean manual) {
+        RuntimeState state = states[accountIndex];
+        if (!relayRewardsArmed(state) || state.relayRewardAttempted) return false;
+        state.relayRewardAttempted = true;
+        String key = state.relayRewardKey;
+        String checkpoint = "relay_reward_verified_" + accountIndex
+                + "_" + key.substring(key.lastIndexOf(':') + 1);
+        if (key.equals(preferences.getString(checkpoint, ""))) return false;
+        String previousPhase = state.activeCompletablePhase;
+        state.activeCompletablePhase = "relay_return";
+        state.relayRewardEvidence.start(key, "relay_return");
+        updateState(accountIndex, "返回挂机前正在领取可完成奖励");
+        completeAvailableTasksAfterDungeons(accountIndex, view, () -> {
+            if (state.relayRewardEvidence.verified()) {
+                preferences.edit().putString(checkpoint, key).apply();
+            }
+            state.activeCompletablePhase = previousPhase;
+            // Returning reloads the helper and closes the task dialog.
+            host.openAfk(accountIndex);
+            postTask(accountIndex, () -> runTempleGuard(accountIndex, manual, true), 2_000L);
+        }, 0, 24);
+        return true;
     }
 
     private void putKnownCount(JSONObject target, String name, int value) throws JSONException {
@@ -953,6 +990,18 @@ final class AutomationCoordinator {
     void appendAccountTelemetry(JSONObject account, int accountIndex) throws JSONException {
         RuntimeState state = states[accountIndex];
         JSONObject automation = new JSONObject();
+        if (state.relayRewardEvidence.hasRun()) {
+            JSONObject reward = completableEvidenceJson(state.relayRewardEvidence);
+            String key = state.relayRewardEvidence.runId;
+            int separator = key.lastIndexOf(':');
+            reward.put("runId", key.substring(0, separator));
+            reward.put("legIndex", Integer.parseInt(key.substring(separator + 1)));
+            reward.put("outcome", state.relayRewardEvidence.verified()
+                    ? (state.relayRewardEvidence.completed > 0 ? "claimed" : "nothing_to_claim")
+                    : (CompletableTaskEvidence.STATUS_RUNNING.equals(state.relayRewardEvidence.status)
+                    ? "running" : "failed"));
+            automation.put("relayReturnRewards", reward);
+        }
         List<String> auctionItems = parseAuctionItems(auctionItemsText(accountIndex));
         automation.put("auctionEnabled", isAuctionEnabled(accountIndex));
         automation.put("auctionItems", new JSONArray(auctionItems));
@@ -3106,7 +3155,7 @@ final class AutomationCoordinator {
                 restoreAfkAndRunTemple(accountIndex, manual, completedMessage);
                 return;
             }
-            if (isDungeonTaskCompletionEnabled(accountIndex)
+            if (!relayRewardsArmed(state) && isDungeonTaskCompletionEnabled(accountIndex)
                     && !state.dungeonCompletionTasksPrepared) {
                 updateState(accountIndex, completedMessage + "，正在完成可领取任务");
                 host.prepareAutomation(accountIndex, false);
@@ -4747,6 +4796,7 @@ final class AutomationCoordinator {
             finish(accountIndex, "temple", "error", "账号页面未就绪", manual);
             return;
         }
+        if (claimRelayRewardsBeforeReturn(accountIndex, view, manual)) return;
         if (!state.templeStoragePrepared) {
             updateState(accountIndex, "进入" + returnMap + "前正在全选存仓");
             storeAllBeforeHang(accountIndex, view, () -> {
@@ -5092,6 +5142,10 @@ final class AutomationCoordinator {
         boolean orientationRecoveryClicked;
         boolean sellerCleanupReloaded;
         long inventoryAttemptAt;
+        long relayRewardEpoch;
+        String relayRewardKey = "";
+        boolean relayRewardAttempted;
+        final CompletableTaskEvidence relayRewardEvidence = new CompletableTaskEvidence();
         int completedDungeonCount;
         int equipmentListedInBatch;
         int equipmentMarketActiveCount;

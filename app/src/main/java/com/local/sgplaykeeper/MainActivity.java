@@ -926,6 +926,9 @@ public final class MainActivity extends Activity {
         equipmentItems.setHint(AutomationCoordinator.DEFAULT_EQUIPMENT_ITEMS);
         equipmentItems.setText(automationCoordinator.equipmentItemsText(accountIndex));
         form.addView(equipmentItems, formFieldParams());
+        form.addView(makeButton("填入自然力量星辉卡套装（12件）", view ->
+                equipmentItems.setText("潜伏魔刀,精雕圣铠,将军之帽,幻彩猫靴,克隆羽翼,终极之链(+4),神兽手镯,蛇魔戒指(+15),可可石光,魔神钢爪,水瓶座★星澜权杖,天秤座★衡光神戟")),
+                automationActionParams());
         form.addView(makeButton("填入盛世辉煌＋黑白卡（12件）", view ->
                 equipmentItems.setText(EquipmentListingReconciler.GLORY_BLACK_WHITE_PRESET)),
                 automationActionParams());
@@ -1891,6 +1894,21 @@ public final class MainActivity extends Activity {
             }
         } catch (RuntimeException error) {
             resultMessage = error.getMessage() == null ? "命令执行失败" : error.getMessage();
+        }
+        if (success && parameters.optBoolean("claimBeforeReturn", false)) {
+            switch (command) {
+                case "run_equipment_buy":
+                case "run_seller_cleanup":
+                case "run_dungeon_sequence":
+                case "run_temple_guard":
+                case "run_auto_auction":
+                case "run_auction_buy":
+                    automationCoordinator.armRelayRewards(requiredAccountIndex(parameters),
+                            parameters.optString("rewardRunId"), parameters.optInt("rewardLegIndex", -1));
+                    break;
+                default:
+                    break;
+            }
         }
         remoteConnectionManager.sendCommandResult(commandId, success, resultMessage);
         pushTelemetry();
