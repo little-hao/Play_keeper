@@ -1747,11 +1747,11 @@ final class AutomationCoordinator {
                 + "const modal=dialogs.find(e=>{const title=(e.querySelector('.modal-title,.uni-popup__title')?.textContent||'').trim();"
                 + "const body=(e.textContent||'').trim();return /(上架|出售|卖出)/.test(title+body)&&/(装备|拍卖)/.test(title+body);});"
                 + "if(!modal)return JSON.stringify({status:'no_dialog'});"
-                + "const name=(modal.querySelector('.item-name,.name,[data-name]')?.textContent||'').trim();"
-                + "if(name&&name!==target&&!((modal.textContent||'').includes(target)))"
+                + "const item=modal.querySelector('.item-name,.name,[data-name]');"
+                + "const name=(item?.getAttribute('data-name')||item?.textContent||'').trim();"
+                + "const normalize=" + EquipmentTransferAudit.NORMALIZE_NAME_JS + ";"
+                + "if(!name||normalize(name)!==normalize(target))"
                 + "return JSON.stringify({status:'wrong_item',name});"
-                + "if(!name&&!((modal.textContent||'').includes(target)))"
-                + "return JSON.stringify({status:'target_missing'});"
                 + "const inputs=Array.from(modal.querySelectorAll('input')).filter(e=>e.type!=='hidden'&&!e.disabled);"
                 + "const p=inputs.find(e=>e.type==='number')||inputs[0];"
                 + "const b=inputs.find(e=>e!==p&&(e.type==='text'||/ID|买家|玩家/i.test(e.placeholder||'')))||inputs[1];"
@@ -1778,7 +1778,10 @@ final class AutomationCoordinator {
                         && recoverEquipmentListingOnce(accountIndex, view, items,
                         itemIndex, itemName, manual, "上架弹窗未及时出现")) return;
                 finish(accountIndex, "equipment_sell", "error",
-                        itemName + "：上架前复核失败（" + status + "）", manual);
+                        itemName + "：上架前复核失败（" + status + "）"
+                                + ("wrong_item".equals(status)
+                                ? "；目标：" + itemName + "；弹窗：" + result.optString("name", "未识别")
+                                : ""), manual);
                 return;
             }
             postTask(accountIndex, () -> verifyEquipmentSell(accountIndex, view, items,
@@ -2882,7 +2885,7 @@ final class AutomationCoordinator {
     private void repairAndVerifyTargetEquipment(int accountIndex, WebView view,
                                                 List<String> items, boolean manual,
                                                 int attempt) {
-        int requiredSlots = Math.min(10, items.size());
+        int requiredSlots = EquipmentTransferAudit.requiredEquipmentSlots(items);
         String targets = new JSONArray(items).toString();
         String script = "(function(){const targets=" + targets + ";"
                 + "const visible=e=>e&&e.getClientRects().length>0;"

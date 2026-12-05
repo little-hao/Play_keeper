@@ -122,9 +122,11 @@ public class EquipmentTransferAuditTest {
     @Test
     public void commonPageFormattingDoesNotHideConfiguredEquipment() {
         assertTrue(EquipmentTransferAudit.matchesEquipmentName(
-                "柔情方巾·改", " 柔情方巾・改 （＋12） "));
-        assertTrue(EquipmentTransferAudit.matchesEquipmentName(
-                "龙神印记·庆", "龙神印记•庆 已装备"));
+                "卓越之剑", " 卓越之剑 （＋5） "));
+        assertFalse(EquipmentTransferAudit.matchesEquipmentName(
+                "卓越之剑", "暗怒之剑(+5)"));
+        assertFalse(EquipmentTransferAudit.matchesEquipmentName(
+                "佳人之恋§恋§", "佳人之恋(+5)"));
         assertFalse(EquipmentTransferAudit.matchesEquipmentName(
                 "柔情方巾·改", "柔情方巾§恋§"));
     }
@@ -173,9 +175,14 @@ public class EquipmentTransferAuditTest {
                 EquipmentTransferAudit.PetScope.MAIN, expected, actual, Collections.emptySet());
 
         assertTrue(result.allTransferred());
-        assertEquals(12, result.items().size());
-        assertEquals("卡片1", result.items().get(10).slot);
-        assertEquals("卡片2", result.items().get(11).slot);
+        assertEquals(10, result.items().size());
+        assertTrue(EquipmentTransferAudit.workflowCompleted(expected, Set.copyOf(expected), Set.of(), 10));
+        assertFalse(EquipmentTransferAudit.workflowCompleted(expected, Set.copyOf(expected), Set.of(), 9));
+        assertFalse(EquipmentTransferAudit.workflowCompleted(expected, Set.copyOf(expected.subList(1, 12)), Set.of(), 10));
+        assertFalse(EquipmentTransferAudit.workflowCompleted(expected, Set.copyOf(expected), Set.of("头盔"), 10));
+        actual.remove("头部");
+        actual.put("卡片1", "头盔");
+        assertFalse(EquipmentTransferAudit.evaluateObserved(expected, actual).allTransferred());
     }
 
     private static Map<String, String> completeTargetSet() {

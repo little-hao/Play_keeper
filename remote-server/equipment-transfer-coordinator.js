@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 
+export function normalizeEquipmentName(value) {
+  return String(value ?? "").normalize("NFKC").replace(/[\s\u0085]+/gu, "")
+    .replace(/\(\+(?:[1-9]|1[0-5])\)$/u, "");
+}
+
 export class EquipmentTransferCoordinator {
   constructor({ emitAction = () => {}, now = () => Date.now(), onUpdate = () => {},
     progressTimeoutMs = 15 * 60_000 } = {}) {
@@ -108,9 +113,10 @@ export class EquipmentTransferCoordinator {
     for (const [account, automation] of [[this.state.seller, seller], [this.state.buyer, buyer]]) {
       if (!automation || !this.state.configuredAccounts.includes(account.accountLabel)
           || !Array.isArray(automation.equipmentItems)) continue;
-      const actual = automation.equipmentItems.map(item => String(item).trim()).filter(Boolean);
+      const actual = automation.equipmentItems.map(item => String(item));
       if (actual.length !== this.state.items.length
-          || actual.some((item, index) => item !== this.state.items[index])) {
+          || actual.some((item, index) =>
+            normalizeEquipmentName(item) !== normalizeEquipmentName(this.state.items[index]))) {
         return this.#fail(`${account.accountLabel} 回传的装备组合与网页选择不一致；`
           + `期望：${this.state.items.join("、")}；设备：${actual.join("、") || "空"}。`
           + "已停止，避免按错误套装重复刷新");

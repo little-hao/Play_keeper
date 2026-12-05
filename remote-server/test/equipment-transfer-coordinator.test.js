@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EquipmentTransferCoordinator } from "../equipment-transfer-coordinator.js";
+import { EquipmentTransferCoordinator, normalizeEquipmentName } from "../equipment-transfer-coordinator.js";
+
+test("equipment comparison ignores only formatting and the final enhancement", () => {
+  assert.equal(normalizeEquipmentName("卓越之剑 （＋5）"), "卓越之剑");
+  assert.notEqual(normalizeEquipmentName("卓越之剑(+5)"), normalizeEquipmentName("暗怒之剑"));
+  assert.notEqual(normalizeEquipmentName("佳人之恋§恋§"), normalizeEquipmentName("佳人之恋"));
+});
 
 test("starts the remote buyer and releases the seller after the equipment arrives", () => {
   const actions = [];

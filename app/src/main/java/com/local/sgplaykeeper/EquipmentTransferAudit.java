@@ -80,8 +80,6 @@ final class EquipmentTransferAudit {
         targets.put("道具", "厄菲斯神印");
         TARGETS_BY_SLOT = Collections.unmodifiableMap(targets);
         List<String> slots = new ArrayList<>(targets.keySet());
-        slots.add("卡片1");
-        slots.add("卡片2");
         SLOT_NAMES = Collections.unmodifiableList(slots);
     }
 
@@ -111,15 +109,15 @@ final class EquipmentTransferAudit {
         Set<String> skipped = skippedMissingNames == null
                 ? Collections.emptySet() : new LinkedHashSet<>(skippedMissingNames);
         List<ItemResult> results = new ArrayList<>(expectedNames.size());
-        for (int index = 0; index < expectedNames.size(); index++) {
+        for (int index = 0; index < requiredEquipmentSlots(expectedNames); index++) {
             String slot = SLOT_NAMES.get(index);
             String expectedName = expectedNames.get(index);
             String actualName = actual.get(slot);
             ItemStatus status;
-            if (matchesEquipmentName(expectedName, actualName)) {
-                status = ItemStatus.TRANSFERRED;
-            } else if (skipped.contains(expectedName)) {
+            if (skipped.contains(expectedName)) {
                 status = ItemStatus.SKIPPED_MISSING;
+            } else if (matchesEquipmentName(expectedName, actualName)) {
+                status = ItemStatus.TRANSFERRED;
             } else if (actualName == null || actualName.trim().isEmpty()) {
                 status = ItemStatus.EMPTY_SLOT;
             } else {
@@ -139,14 +137,14 @@ final class EquipmentTransferAudit {
         Map<String, String> actual = observed == null ? Collections.emptyMap() : observed;
         List<ItemResult> results = new ArrayList<>();
         Set<String> usedSlots = new LinkedHashSet<>();
-        for (String expected : expectedNames) {
+        for (String expected : expectedNames.subList(0, requiredEquipmentSlots(expectedNames))) {
             String knownSlot = "";
             for (Map.Entry<String, String> entry : TARGETS_BY_SLOT.entrySet()) {
                 if (matchesEquipmentName(expected, entry.getValue())) knownSlot = entry.getKey();
             }
             String foundSlot = "";
             for (Map.Entry<String, String> entry : actual.entrySet()) {
-                if (!usedSlots.contains(entry.getKey())
+                if (SLOT_NAMES.contains(entry.getKey()) && !usedSlots.contains(entry.getKey())
                         && (knownSlot.isEmpty() || knownSlot.equals(entry.getKey()))
                         && matchesEquipmentName(expected, entry.getValue())) {
                     foundSlot = entry.getKey();
@@ -180,15 +178,21 @@ final class EquipmentTransferAudit {
         Set<String> skipped = skippedNames == null
                 ? Collections.emptySet() : new LinkedHashSet<>(skippedNames);
         return skipped.isEmpty() && purchased.containsAll(expectedNames)
-                && filledSlots >= expectedNames.size();
+                && filledSlots >= requiredEquipmentSlots(expectedNames);
     }
+
+    static int requiredEquipmentSlots(List<String> names) {
+        return Math.min(SLOT_NAMES.size(), names.size());
+    }
+
+    // Keep the WebView and Relay expressions in sync with this Java matcher.
+    static final String NORMALIZE_NAME_JS =
+            "v=>(v||'').normalize('NFKC').replace(/[\\s\\u0085]+/gu,'').replace(/\\(\\+(?:[1-9]|1[0-5])\\)$/u,'')";
 
     private static String normalizeEquipmentName(String value) {
         if (value == null) return "";
         return Normalizer.normalize(value, Normalizer.Form.NFKC)
-                .replaceAll("\\s+", "")
-                .replaceAll("[•・．]", "·")
-                .replaceFirst("(?:已装备|主宠|装备)$", "")
-                .replaceFirst("[（(]\\+(?:[1-9]|1[0-5])[）)]$", "");
+                .replaceAll("[\\t-\\r\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+", "")
+                .replaceFirst("\\(\\+(?:[1-9]|1[0-5])\\)$", "");
     }
 }
