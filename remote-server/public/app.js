@@ -1,3 +1,5 @@
+import { PreviewLatency } from "./preview-latency.js";
+
 const elements = {
   loginPanel: document.querySelector("#loginPanel"),
   loginUser: document.querySelector("#loginUser"),
@@ -89,6 +91,11 @@ const elements = {
 
 const devices = new Map();
 const previewFrames = new Map();
+const incomingPreviewFrames = new Map();
+const previewPaints = new WeakMap();
+const previewBoostTimers = new Map();
+const previewRequestedAccounts = new Map();
+let previewLatency = new PreviewLatency();
 const activePreviews = new Set();
 const previewSettings = new Map();
 // Device telemetry can refresh while the operator is editing the advanced form.
@@ -439,6 +446,10 @@ function connect() {
   manuallyClosed = false;
   devices.clear();
   previewFrames.clear();
+  incomingPreviewFrames.clear();
+  previewRequestedAccounts.clear();
+  for (const deviceId of previewBoostTimers.keys()) clearPreviewBoost(deviceId);
+  previewLatency = new PreviewLatency();
   activePreviews.clear();
   resetUserWorkspace();
   const generation = ++connectionGeneration;
@@ -546,6 +557,9 @@ function handleMessage(message) {
       if (pendingSelect?.deviceId === message.deviceId) closeSelectDialog();
       devices.delete(message.deviceId);
       previewFrames.delete(message.deviceId);
+      incomingPreviewFrames.delete(message.deviceId);
+      previewRequestedAccounts.delete(message.deviceId);
+      clearPreviewBoost(message.deviceId);
       activePreviews.delete(message.deviceId);
       renderDevices();
       addLog(`${message.deviceId} 已离线`);
@@ -561,22 +575,44 @@ function handleMessage(message) {
       break;
     }
     case "preview.frame":
-      previewFrames.set(message.deviceId, message.payload);
-      updatePreviewFrame(message.deviceId, message.payload);
+      if (activePreviews.has(message.deviceId)
+          && (!previewRequestedAccounts.has(message.deviceId)
+              || previewRequestedAccounts.get(message.deviceId) === message.payload?.accountIndex)) {
+        previewRequestedAccounts.delete(message.deviceId);
+        incomingPreviewFrames.set(message.deviceId, { frame: message.payload, receivedAt: performance.now() });
+        updatePreviewFrame(message.deviceId);
+      }
       break;
     case "interaction.select":
       showSelectDialog(message.deviceId, message.payload);
       break;
     case "command.queued":
+      if (previewLatency.queued(message)) {
+        showFeedback("已发送，等待手机接收", "pending");
+        break;
+      }
       addLog(`命令已发送至 ${message.deviceId}，等待设备接受`);
       showFeedback(`命令已发送至 ${message.deviceId}，等待设备接受`, "pending");
       break;
+    case "command.received":
+      if (previewLatency.received(message, performance.now())) showFeedback("手机已收到命令", "pending");
+      break;
     case "command.result":
+      if (previewLatency.result(message, performance.now())) {
+        const labels = { verified: "页面结果已验证", executed: "操作已执行", awaiting_selection: "等待选项确认",
+          no_change: "页面位置未变化", failed: "操作失败", legacy_receipt: "设备已回执" };
+        showFeedback(message.replayed ? "已回放设备回执" : (labels[message.outcome] || labels[message.success ? "legacy_receipt" : "failed"]),
+          message.success ? "info" : "error");
+        addLog(`${message.deviceId} · ${message.message}`);
+        renderPreviewLatency(message.deviceId);
+        break;
+      }
       addLog(`${message.deviceId}：${message.success ? "设备已回执（不代表任务全部完成）" : "设备拒绝/执行失败"} · ${message.message}`);
       showFeedback(message.message || "设备已返回回执，请查看任务实际进度",
         message.success ? "info" : "error");
       break;
     case "command.error":
+      previewLatency.requests.delete(message.requestId);
       addLog(`操作失败：${message.message}`);
       break;
     case "plan.update":
@@ -688,7 +724,63 @@ function renderAdminPanel() {
   elements.userAdminStatus.textContent = `已有 ${adminSnapshot.users?.length || 0} 个用户，${assignments} 台设备已分配。`;
 }
 
+function renderLegRecords(plan) {
+  const box = document.getElementById("legRecords");
+  const expanded = new Set([...box.querySelectorAll("details[open]")].map(row => row.dataset.key));
+  box.replaceChildren();
+  const records = [...(plan.legRecords || [])];
+  for (const old of plan.history || []) {
+    if (!old.seller || records.some(row => row.legIndex === old.legIndex)) continue;
+    records.push({ legIndex: old.legIndex, seller: { accountLabel: old.seller },
+      buyer: { accountLabel: old.buyer }, endedAt: old.completedAt, enabled: plan.claimBeforeReturn });
+  }
+  for (const row of records.sort((left, right) => left.legIndex - right.legIndex)) {
+    const details = document.createElement("details");
+    details.dataset.key = plan.runId + ":" + row.legIndex;
+    details.open = expanded.has(details.dataset.key);
+    const elapsed = (start, end) => start != null && end >= start ? formatDuration(end - start) : "未记录";
+    const active = row.endedAt == null && row.legIndex === plan.recordIndex;
+    const step = row.endedAt != null ? "已完成" : !active ? "中断" :
+      row.buyerReturnedAt ? "道具阶段" : row.dungeonAt ? "买方收尾" :
+      row.verifiedAt ? "副本" : row.listedAt ? "购买核验" : "等待上架";
+    const total = elapsed(row.startedAt, row.endedAt ?? (active ? Date.now() : undefined));
+    const messages = [row.warning, active && plan.error].filter(Boolean);
+    const summary = document.createElement("summary");
+    details.append(summary);
+    const line = text => {
+      const paragraph = document.createElement("p");
+      paragraph.textContent = text;
+      details.append(paragraph);
+    };
+    for (const [role, label] of [["seller", "卖方"], ["buyer", "买方"]]) {
+      const reward = row[role].reward;
+      let result = row.enabled === false ? "未启用" : "未上报";
+      if (reward?.outcome === "claimed") result = "已领取" + (reward.count ? " " + reward.count + " 项" : "");
+      if (reward?.outcome === "none") result = "无可领取";
+      if (reward?.outcome === "failed") {
+        result = "失败 · " + reward.step;
+        messages.push(label + "领奖" + result);
+      }
+      line(label + "领奖 · " + result);
+    }
+    summary.textContent = [row.seller.accountLabel + " → " + row.buyer.accountLabel,
+      total, step, ...messages].join(" · ");
+    for (const [label, field, from] of [
+      ["本段开始", "startedAt"], ["下发上架", "sellCommandAt", "startedAt"],
+      ["首批确认上架", "listedAt", "sellCommandAt"], ["购买核验", "verifiedAt", "listedAt"],
+      ["买方副本完成", "dungeonAt", "verifiedAt"], ["买方回挂机", "buyerReturnedAt", "dungeonAt"],
+      ["卖方回挂机（自核验起）", "sellerReturnedAt", "verifiedAt"],
+      ["本段结束", "endedAt", "startedAt"]
+    ]) {
+      line(label + " · " + (row[field] == null ? "未记录" : formatDateTime(row[field]))
+        + (from ? " · 耗时 " + elapsed(row[from], row[field]) : ""));
+    }
+    box.append(details);
+  }
+}
+
 function renderDailyPlan() {
+  renderLegRecords(dailyPlan);
   const statusLabels = {
     idle: "未运行", running: "运行中", reconnecting: "等待设备重连", success: "已完成",
     intervention: "等待人工处理", error: "失败可继续", cancelled: "已中断可继续"
@@ -1372,6 +1464,11 @@ function renderDevices() {
       const accountIndex = Number.isInteger(app.activeAccount) ? app.activeAccount : 0;
       const selectedProfile = previewProfiles[resolution.value] ?? previewProfiles["720"];
       previewSettings.set(device.deviceId, String(selectedProfile.maxWidth));
+      previewFrames.delete(device.deviceId);
+      incomingPreviewFrames.delete(device.deviceId);
+      previewRequestedAccounts.set(device.deviceId, accountIndex);
+      clearPreviewBoost(device.deviceId);
+      showPreviewPlaceholder(card, "正在加载新画面");
       activePreviews.add(device.deviceId);
       sendCommand(device.deviceId, "preview_start", {
         accountIndex, maxWidth: selectedProfile.maxWidth, fps: selectedProfile.fps
@@ -1382,9 +1479,21 @@ function renderDevices() {
       sendCommand(device.deviceId, "preview_stop", {});
       activePreviews.delete(device.deviceId);
       previewFrames.delete(device.deviceId);
+      incomingPreviewFrames.delete(device.deviceId);
+      previewRequestedAccounts.delete(device.deviceId);
+      clearPreviewBoost(device.deviceId);
       showPreviewPlaceholder(card, "预览已停止");
     });
     const previewImage = card.querySelector(".preview-image");
+    card.querySelector(".preview-latency-export").addEventListener("click", () => {
+      const report = previewLatency.report(device.deviceId);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "PlayKeeper-远控延迟.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    });
     let dragStart = null;
     const normalizedPoint = (event, frame) => {
       const rectangle = previewImage.getBoundingClientRect();
@@ -1405,27 +1514,43 @@ function renderDevices() {
     const boostPreview = () => {
       const frame = previewFrames.get(device.deviceId);
       if (!frame || !activePreviews.has(device.deviceId)) return;
-      sendCommand(device.deviceId, "preview_start", {
-        accountIndex: frame.accountIndex, maxWidth: 720, fps: 3 });
-      clearTimeout(card.previewBoostTimer);
-      card.previewBoostTimer = setTimeout(() => {
-        if (activePreviews.has(device.deviceId)) sendCommand(device.deviceId, "preview_start", {
-          accountIndex: frame.accountIndex, maxWidth: 720, fps: 1 });
-      }, 10_000);
+      if (previewBoostTimers.has(device.deviceId)) {
+        clearPreviewBoost(device.deviceId);
+      } else {
+        sendCommand(device.deviceId, "preview_start", {
+          accountIndex: frame.accountIndex, maxWidth: 720, fps: 3 });
+      }
+      previewBoostTimers.set(device.deviceId, setTimeout(() => {
+        previewBoostTimers.delete(device.deviceId);
+        const current = previewFrames.get(device.deviceId);
+        if (!activePreviews.has(device.deviceId) || !current || current.accountIndex !== frame.accountIndex) return;
+        const profile = previewProfiles[previewSettings.get(device.deviceId)] || previewProfiles["720"];
+        sendCommand(device.deviceId, "preview_start", {
+          accountIndex: current.accountIndex, maxWidth: profile.maxWidth, fps: profile.fps });
+      }, 10_000));
     };
     previewImage.addEventListener("pointerdown", (event) => {
       const frame = previewFrames.get(device.deviceId);
-      if (!frame) return addLog("尚未收到可点击的手机画面");
+      if (!frame || previewImage.dataset.frameSequence !== String(frame.sequence)) {
+        return addLog("尚未收到可点击的手机画面");
+      }
       const point = normalizedPoint(event, frame);
       if (point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) {
         return addLog("请在画面内容区域操作");
       }
       event.currentTarget.setPointerCapture(event.pointerId);
       dragStart = { ...point, at: Date.now(), frame };
-      boostPreview();
     });
     previewImage.addEventListener("pointerup", (event) => {
       if (!dragStart) return;
+      const current = previewFrames.get(device.deviceId);
+      const incoming = incomingPreviewFrames.get(device.deviceId);
+      if (!current || !activePreviews.has(device.deviceId)
+          || current.accountIndex !== dragStart.frame.accountIndex
+          || (incoming && incoming.frame.accountIndex !== dragStart.frame.accountIndex)) {
+        dragStart = null;
+        return;
+      }
       const end = normalizedPoint(event, dragStart.frame);
       const dx = end.x - dragStart.x;
       const dy = end.y - dragStart.y;
@@ -1436,20 +1561,23 @@ function renderDevices() {
       } else {
         sendSwipe(dragStart.frame, dragStart, end, elapsed);
       }
+      boostPreview();
       dragStart = null;
     });
     previewImage.addEventListener("pointercancel", () => { dragStart = null; });
     for (const button of card.querySelectorAll("[data-swipe]")) {
       button.addEventListener("click", () => {
         const frame = previewFrames.get(device.deviceId);
-        if (!frame) return addLog("请先加载手机画面");
+        if (!frame || previewImage.dataset.frameSequence !== String(frame.sequence)) {
+          return addLog("请先加载手机画面");
+        }
         const directions = { up: [{ x: .5, y: .88 }, { x: .5, y: .12 }],
           down: [{ x: .5, y: .12 }, { x: .5, y: .88 }],
           left: [{ x: .88, y: .5 }, { x: .12, y: .5 }],
           right: [{ x: .12, y: .5 }, { x: .88, y: .5 }] };
         const [start, end] = directions[button.dataset.swipe];
-        boostPreview();
         sendSwipe(frame, start, end, 560);
+        boostPreview();
       });
     }
 
@@ -1791,12 +1919,8 @@ function renderDevices() {
       addLog(`${buyer.label} 已开始购买指定装备`);
     });
     elements.deviceList.append(card);
-    if (!app.previewEnabled) {
-      previewFrames.delete(device.deviceId);
-      activePreviews.delete(device.deviceId);
-    }
-    const frame = previewFrames.get(device.deviceId);
-    if (frame) updatePreviewFrame(device.deviceId, frame);
+    if (activePreviews.has(device.deviceId)) updatePreviewFrame(device.deviceId);
+    renderPreviewLatency(device.deviceId);
   }
 }
 
@@ -1849,6 +1973,14 @@ function stopAllPreviews() {
   }
   activePreviews.clear();
   previewFrames.clear();
+  incomingPreviewFrames.clear();
+  previewRequestedAccounts.clear();
+  for (const deviceId of previewBoostTimers.keys()) clearPreviewBoost(deviceId);
+}
+
+function clearPreviewBoost(deviceId) {
+  clearTimeout(previewBoostTimers.get(deviceId));
+  previewBoostTimers.delete(deviceId);
 }
 
 function accountLabel(accounts, index) {
@@ -1856,24 +1988,69 @@ function accountLabel(accounts, index) {
   return typeof label === "string" && label.trim() ? label.trim().slice(0, 24) : `账号${index + 1}`;
 }
 
-function updatePreviewFrame(deviceId, frame) {
+async function updatePreviewFrame(deviceId) {
   const card = elements.deviceList.querySelector(`[data-device-id="${deviceId}"]`);
-  if (!card || frame?.mime !== "image/jpeg" || typeof frame.imageBase64 !== "string") return;
+  const pending = incomingPreviewFrames.get(deviceId);
+  if (!card || !pending || !activePreviews.has(deviceId)) return;
+  const { frame, receivedAt } = pending;
+  if (frame?.mime !== "image/jpeg" || typeof frame.imageBase64 !== "string") return;
   const image = card.querySelector(".preview-image");
+  if (previewPaints.has(image) || image.dataset.frameSequence === String(frame.sequence)) return;
+  previewPaints.set(image, pending);
   const stage = card.querySelector(".preview-stage");
-  const portrait = frame.height >= frame.width;
-  stage.classList.toggle("portrait", portrait);
-  stage.classList.toggle("landscape", !portrait);
-  stage.style.setProperty("--frame-ratio", `${frame.width} / ${frame.height}`);
-  image.src = `data:image/jpeg;base64,${frame.imageBase64}`;
-  image.classList.remove("hidden");
-  card.querySelector(".preview-placeholder").classList.add("hidden");
-  card.querySelector(".preview-status").textContent = `${frame.accountLabel || `账号${frame.accountIndex + 1}`} · ${frame.width}×${frame.height} · ${formatTime(Date.now())}`;
+  try {
+    const decoded = new Image();
+    decoded.src = `data:image/jpeg;base64,${frame.imageBase64}`;
+    await decoded.decode();
+    const latest = incomingPreviewFrames.get(deviceId);
+    if (!image.isConnected || !activePreviews.has(deviceId) || !latest
+        || latest.frame.accountIndex !== frame.accountIndex || previewRequestedAccounts.has(deviceId)) return;
+    delete image.dataset.frameSequence;
+    image.src = decoded.src;
+    await image.decode();
+    if (!image.isConnected || !activePreviews.has(deviceId) || !incomingPreviewFrames.has(deviceId)
+        || previewRequestedAccounts.has(deviceId)
+        || incomingPreviewFrames.get(deviceId).frame.accountIndex !== frame.accountIndex) return;
+    const portrait = frame.height >= frame.width;
+    stage.classList.toggle("portrait", portrait);
+    stage.classList.toggle("landscape", !portrait);
+    stage.style.setProperty("--frame-ratio", `${frame.width} / ${frame.height}`);
+    image.classList.remove("hidden");
+    card.querySelector(".preview-placeholder").classList.add("hidden");
+    image.dataset.frameSequence = String(frame.sequence);
+    previewFrames.set(deviceId, frame);
+    card.querySelector(".preview-status").textContent = `${frame.accountLabel || `账号${frame.accountIndex + 1}`} · ${frame.width}×${frame.height} · 帧 ${frame.sequence}`;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!image.isConnected || previewFrames.get(deviceId) !== frame) return;
+      if (!pending.measured) previewLatency.displayed(deviceId, frame, receivedAt, performance.now());
+      pending.measured = true;
+      renderPreviewLatency(deviceId);
+    }));
+  } catch {
+    // 新帧解码失败时保留下一帧的正常显示机会。
+  } finally {
+    previewPaints.delete(image);
+    const latest = incomingPreviewFrames.get(deviceId);
+    if (latest && latest !== pending && image.isConnected) void updatePreviewFrame(deviceId);
+  }
+}
+
+function renderPreviewLatency(deviceId) {
+  const node = elements.deviceList.querySelector(`[data-device-id="${deviceId}"] .preview-latency`);
+  if (!node) return;
+  const { stats } = previewLatency.report(deviceId);
+  const fields = { receiptMs: "收到回执", roundTripMs: "结果往返", deviceQueueMs: "手机排队",
+    deviceExecutionMs: "手机执行", drawMs: "截图绘制", encodeMs: "压缩编码",
+    browserDisplayMs: "浏览器显示", commandToDisplayMs: "操作至画面" };
+  node.textContent = Object.entries(fields).filter(([key]) => stats[key])
+    .map(([key, label]) => `${label} ${stats[key].median}/${stats[key].p95} ms（${stats[key].count}）`)
+    .join(" · ") || "等待操作或预览样本";
 }
 
 function showPreviewPlaceholder(card, text) {
   const image = card.querySelector(".preview-image");
   image.removeAttribute("src");
+  delete image.dataset.frameSequence;
   image.classList.add("hidden");
   const placeholder = card.querySelector(".preview-placeholder");
   placeholder.textContent = text;
@@ -1883,7 +2060,10 @@ function showPreviewPlaceholder(card, text) {
 
 function sendCommand(deviceId, command, parameters) {
   if (socket?.readyState !== WebSocket.OPEN) return addLog("控制台未连接");
-  socket.send(JSON.stringify({ type: "command.send", deviceId, command, parameters }));
+  const interactive = ["pointer_tap", "pointer_swipe", "select_option"].includes(command);
+  const requestId = interactive
+    ? previewLatency.start(deviceId, command, parameters.frameSequence, performance.now()) : undefined;
+  socket.send(JSON.stringify({ type: "command.send", deviceId, command, parameters, requestId }));
   if (!["request_status", "preview_start", "preview_stop", "pointer_tap", "pointer_swipe"].includes(command)) {
     showFeedback("操作已提交，等待设备回执；实际执行结果请查看账号状态", "pending");
   }

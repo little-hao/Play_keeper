@@ -16,10 +16,11 @@ android {
         minSdk 26
         targetSdk 35
         // SG page compatibility candidate with read-only equipment evidence.
-        versionCode 2001100
+        versionCode 2001105
         versionName '2.0.11'
         buildConfigField 'String', 'REMOTE_PRESET_NAME', '""'
         buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '""'
+        buildConfigField 'boolean', 'LOCAL_DEV_ENABLED', 'false'
     }
 
     signingConfigs {
@@ -35,6 +36,16 @@ android {
     }
 
     buildTypes {
+        devLocal {
+            initWith debug
+            applicationIdSuffix '.devlocal'
+            versionNameSuffix '-dev.2'
+            debuggable true
+            signingConfig signingConfigs.debug
+            resValue 'string', 'app_name', 'Play Keeper 本地调试'
+            buildConfigField 'boolean', 'LOCAL_DEV_ENABLED', 'true'
+            matchingFallbacks = ['debug']
+        }
         debug {
             applicationIdSuffix '.test.v190'
             versionNameSuffix '-debug'
@@ -55,7 +66,7 @@ android {
             // beside the formal v1.9+ line.  Each installation therefore retains its
             // own remote endpoint, device token, WebView sessions and account mapping.
             applicationIdSuffix '.candidate'
-            versionNameSuffix '-candidate'
+            versionNameSuffix '-candidate-preview.3'
             resValue 'string', 'app_name', 'Play Keeper 候选版'
             buildConfigField 'String', 'REMOTE_PRESET_NAME', '"候选版测试服务器"'
             buildConfigField 'String', 'REMOTE_PRESET_ENDPOINT', '"wss://keeper-test.19990920.xyz/device"'
@@ -88,9 +99,14 @@ android {
 }
 
 androidComponents {
+    onVariants(selector().withBuildType('devLocal')) { variant ->
+        variant.outputs.each { output ->
+            output.versionCode.set(2001102)
+        }
+    }
     onVariants(selector().withBuildType('candidate')) { variant ->
         variant.outputs.each { output ->
-            output.versionCode.set(2001100)
+            output.versionCode.set(2001104)
         }
     }
 }

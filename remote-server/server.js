@@ -19,6 +19,22 @@ const MAX_MESSAGE_BYTES = 5 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 2_500 * 1024;
 const COMMAND_WINDOW_MS = 60_000;
 const COMMAND_LIMIT = 180;
+const PREVIEW_QUEUE_LIMIT = 128 * 1024;
+const INTERACTIVE_OUTCOMES = new Set(["executed", "verified", "awaiting_selection", "no_change", "failed"]);
+
+function interactiveTiming(message) {
+  const timing = {};
+  if (INTERACTIVE_OUTCOMES.has(message.outcome)) timing.outcome = message.outcome;
+  for (const key of ["deviceQueueMs", "deviceExecutionMs"]) {
+    if (Number.isSafeInteger(message[key]) && message[key] >= 0 && message[key] <= 30_000) {
+      timing[key] = message[key];
+    }
+  }
+  if (Number.isSafeInteger(message.frameSequence) && message.frameSequence >= 0) {
+    timing.frameSequence = message.frameSequence;
+  }
+  return timing;
+}
 const DEFAULT_DUNGEONS = Object.freeze([
   "绘画小屋", "伊苏王的神墓", "火龙王的宫殿", "史芬克斯密穴"
 ]);
@@ -130,6 +146,9 @@ const commandValidators = {
           && !/[\r\n\t]/.test(parameters.skill)));
   },
   run_dungeon_sequence: accountParameters,
+  resume_dungeon_finish(parameters) {
+    return accountParameters(parameters) && ["equip", "inventory", "return"].includes(parameters.stage);
+  },
   run_daily_routine(parameters) {
     return accountParameters(parameters)
       && typeof parameters.runId === "string"
@@ -293,7 +312,7 @@ async function serveHttp(request, response) {
   securityHeaders(response);
   if (request.url === "/health") {
     response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    response.end(JSON.stringify({ ok: true, service: "play-keeper-relay", version: "2.0.10-rc3" }));
+    response.end(JSON.stringify({ ok: true, service: "play-keeper-relay", version: "2.0.11" }));
     return;
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -994,11 +1013,19 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         });
         const before = JSON.stringify(eightAccountPlan.snapshot());
         const after = eightAccountPlan.onTelemetry(entry.deviceId, entry.telemetry);
+        const verified = new Set(after.stepLedger.filter(step => step.status === "verified")
+          .map(step => step.stepId));
+        for (const [commandId, pending] of pendingPlanCommands) {
+          if (verified.has(pending.action.stepId)) pendingPlanCommands.delete(commandId);
+        }
         if (reconciled || JSON.stringify(after) !== before) {
           publishPlan(after);
         }
         equipmentTransfer.onTelemetry(entry.deviceId, entry.telemetry);
         dailyRoutinePlan.onTelemetry(entry.deviceId, entry.telemetry);
+      } else if (message.type === "command.received" && typeof message.commandId === "string"
+          && /^[\da-f-]{36}$/i.test(message.commandId)) {
+        broadcast({ type: "command.received", deviceId: entry.deviceId, commandId: message.commandId });
       } else if (message.type === "command.result" && typeof message.commandId === "string") {
         const pending = pendingPlanCommands.get(message.commandId);
         if (pending && pending.action.deviceId === entry.deviceId) {
@@ -1026,13 +1053,15 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           commandId: message.commandId.slice(0, 80),
           stepId: typeof message.stepId === "string" ? message.stepId.slice(0, 120) : "",
           success: message.success === true,
+          replayed: message.replayed === true,
+          ...interactiveTiming(message),
           message: String(message.message ?? "").slice(0, 200),
           timestamp: Number(message.timestamp) || Date.now()
         });
       } else if (message.type === "preview.frame" && validPreviewFrame(message.payload)) {
         latestDiagnosticFrames.set(entry.deviceId, { timestamp: Date.now(), payload: message.payload });
         for (const controller of controllers) {
-          if (controller.previewDevices?.has(entry.deviceId)
+          if (controller.previewDevices?.has(entry.deviceId) && controller.bufferedAmount < PREVIEW_QUEUE_LIMIT
               && authStore.canAccess(controller.user, entry.deviceId)) {
             sendJson(controller, {
               type: "preview.frame",
@@ -1336,21 +1365,23 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         return;
       }
       if (message.type !== "command.send") return;
+      const requestId = typeof message.requestId === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(message.requestId)
+        ? message.requestId : undefined;
       const validator = commandValidators[message.command];
       const parameters = message.parameters ?? {};
       if (!validator || !validator(parameters)) {
-        return sendJson(socket, { type: "command.error", message: "命令或参数无效" });
+        return sendJson(socket, { type: "command.error", requestId, message: "命令或参数无效" });
       }
       const now = Date.now();
       socket.commandTimes = socket.commandTimes.filter((time) => now - time < COMMAND_WINDOW_MS);
       if (socket.commandTimes.length >= COMMAND_LIMIT) {
-        return sendJson(socket, { type: "command.error", message: "操作过于频繁，请稍后再试" });
+        return sendJson(socket, { type: "command.error", requestId, message: "操作过于频繁，请稍后再试" });
       }
       socket.commandTimes.push(now);
       const target = devices.get(message.deviceId);
-      if (!target) return sendJson(socket, { type: "command.error", message: "设备当前不在线" });
+      if (!target) return sendJson(socket, { type: "command.error", requestId, message: "设备当前不在线" });
       if (!authStore.canAccess(socket.user, target.deviceId)) {
-        return sendJson(socket, { type: "command.error", message: "无权控制该设备" });
+        return sendJson(socket, { type: "command.error", requestId, message: "无权控制该设备" });
       }
       if (message.command === "cancel_automation" && equipmentTransfer.isActive()) {
         const transfer = equipmentTransfer.snapshot();
@@ -1362,7 +1393,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       if (message.command === "preview_start") socket.previewDevices.add(target.deviceId);
       if (message.command === "preview_stop") socket.previewDevices.delete(target.deviceId);
       const commandId = dispatchDeviceCommand(target.deviceId, message.command, parameters);
-      sendJson(socket, { type: "command.queued", commandId, deviceId: target.deviceId });
+      sendJson(socket, { type: "command.queued", commandId, requestId, deviceId: target.deviceId });
     });
 
     socket.on("close", () => {

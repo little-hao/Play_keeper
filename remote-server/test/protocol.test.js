@@ -166,6 +166,35 @@ test("device telemetry and browser command complete a round trip", async (contex
   assert.equal(preview.payload.accountLabel, "测试用户");
   assert.equal(preview.payload.sequence, 7);
 
+  const queuedInput = nextJson(control, "command.queued");
+  const requestedInput = nextJson(device, "command.request");
+  control.send(JSON.stringify({
+    type: "command.send", deviceId: "PK-ABCDEF123456", requestId: "input-1",
+    command: "pointer_tap", parameters: { accountIndex: 15, x: 0.5, y: 0.5, frameSequence: 7 }
+  }));
+  const input = await requestedInput;
+  const queued = await queuedInput;
+  assert.equal(queued.requestId, "input-1");
+  assert.equal(queued.commandId, input.commandId);
+  const receivedInput = nextJson(control, "command.received");
+  device.send(JSON.stringify({ type: "command.received", commandId: input.commandId }));
+  assert.equal((await receivedInput).commandId, input.commandId);
+  const inputResult = nextJson(control, "command.result");
+  device.send(JSON.stringify({ type: "command.result", commandId: input.commandId, success: true,
+    outcome: "executed", deviceQueueMs: 12, deviceExecutionMs: 34, frameSequence: 7 }));
+  const action = await inputResult;
+  assert.equal(action.outcome, "executed");
+  assert.equal(action.deviceQueueMs, 12);
+  assert.equal(action.deviceExecutionMs, 34);
+  assert.equal(action.frameSequence, 7);
+  const nextFrame = nextJson(control, "preview.frame");
+  device.send(JSON.stringify({ type: "preview.frame", payload: { ...preview.payload, sequence: 8,
+    afterCommands: [input.commandId], drawMs: 3, encodeMs: 9 } }));
+  const painted = await nextFrame;
+  assert.equal(painted.payload.sequence, 8);
+  assert.deepEqual(painted.payload.afterCommands, [input.commandId]);
+  assert.equal(painted.payload.encodeMs, 9);
+
   const interactionPromise = nextJson(control, "interaction.select");
   device.send(JSON.stringify({
     type: "interaction.select",
@@ -508,7 +537,7 @@ test("health endpoint and iPhone dashboard are served", async (context) => {
   const health = await fetch(`http://127.0.0.1:${port}/health`);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), {
-    ok: true, service: "play-keeper-relay", version: "2.0.10-rc3"
+    ok: true, service: "play-keeper-relay", version: "2.0.11"
   });
 
   const dashboard = await fetch(`http://127.0.0.1:${port}/`);

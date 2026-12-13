@@ -1,0 +1,39 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地领奖回放</title>
+<style>
+body{font:18px system-ui;background:#101b2c;color:#eef4ff;padding:16px}button{font:inherit;padding:12px;margin:6px}
+[role=dialog]{background:white;color:#172033;padding:16px;border-radius:12px;margin-top:15px}
+.task-item{padding:14px;border-bottom:1px solid #ddd;cursor:pointer}.status-dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:#cbd5e1;margin-right:12px}.ready{background:rgb(16,185,129)}
+#details{min-height:50px;padding:10px}#hidden{display:none}
+</style>
+<h2>离线任务场景</h2><p id="scenario"></p><div id="entry"></div>
+<div class="task-modal" id="hidden">任务列表<button>已接受的任务</button><div class="task-item">隐藏任务</div></div>
+<div role="dialog" id="modal" style="display:none"><h3>任务列表</h3>
+<button role="tab" id="tab">已接受的任务</button><div id="list" class="task-list"></div><div id="details"></div></div>
+<script>
+const scenario = new URLSearchParams(location.search).get('scenario') || 'green-dot';
+document.querySelector('#scenario').textContent = scenario;
+const list=document.querySelector('#list'), modal=document.querySelector('#modal'), details=document.querySelector('#details');
+const tasks = scenario==='empty' ? [] : [{name:'灰点任务-不应领取',ready:false},{name:'绿点任务-可领取',ready:true}];
+function render(){
+ list.replaceChildren();
+ if(scenario==='loading'){list.textContent='正在加载';return;}
+ if(!tasks.length){list.textContent='共0个 暂无任务';return;}
+ for(const task of tasks){
+  const row=document.createElement('div');row.className='task-item';
+  const dot=document.createElement('span');dot.className='status-dot'+(task.ready?' ready':'');row.append(dot,task.name);
+  row.onclick=()=>{details.replaceChildren();if(!task.ready)return;
+   if(scenario!=='nested-action')details.append(document.createTextNode(task.name+' 任务奖励：经验 '));
+   const button=document.createElement('button');button.textContent='领取奖励';button.onclick=()=>{
+    if(scenario==='stalled-claim')return;
+    setTimeout(()=>{tasks.splice(tasks.indexOf(task),1);details.replaceChildren();render();},scenario==='delayed-claim'?2200:120);
+   };details.append(button);
+  };list.append(row);
+ }
+}
+function entry(){const button=document.createElement('button');button.setAttribute('name','任务');button.textContent='任务';
+button.onclick=()=>{modal.style.display='block';render();};document.querySelector('#entry').append(button);}
+if(scenario!=='missing-entry')setTimeout(entry,scenario==='delayed-entry'?4500:0);
+document.querySelector('#tab').onclick=render;
+</script></html>

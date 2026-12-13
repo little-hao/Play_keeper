@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Play Keeper本地调试：仅操作独立devlocal包，不操作正式版或生产VPS。"""
+import argparse
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "local-debug"
+PACKAGE = "com.local.sgplaykeeper.devlocal"
+ACTIVITY = PACKAGE + "/com.local.sgplaykeeper.DevLocalActivity"
+AVD = "PlayKeeper_Local_API35"
+IMAGE = "system-images;android-35;google_apis;arm64-v8a"
+SCENARIOS = ("green-dot", "empty", "delayed-entry", "delayed-claim", "loading", "missing-entry", "stalled-claim", "nested-action")
+SUCCESS_SCENARIOS = SCENARIOS[:4]
+APK = ROOT / "app/build/outputs/apk/devLocal/app-devLocal.apk"
+
+
+class DevError(Exception):
+    pass
+
+
+def scrub(text):
+    text = re.sub(r"(?i)Bearer\s+[^\s\"'<>]+", "Bearer [REDACTED]", text)
+    text = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[JWT]", text)
+    text = re.sub(r"(?i)(password|passwd|token|cookie|authorization|secret|密码)[\s\"']*[:=][\s\"']*[^\s,;\"'<>]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(https?://[^\s?#]+)[?#][^\s]*", r"\1[query removed]", text)
+    return re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[EMAIL]", text)
+
+
+def command(args, timeout=180, binary=False, check=True, input_data=None):
+    result = subprocess.run([str(a) for a in args], cwd=ROOT, capture_output=True,
+                            input=input_data, timeout=timeout)
+    if check and result.returncode:
+        raise DevError(scrub(result.stderr.decode(errors="replace")[-3000:] or result.stdout.decode(errors="replace")[-3000:]))
+    return result.stdout if binary else result.stdout.decode(errors="replace").strip()
+
+
+def sdk_root():
+    for value in [os.environ.get("ANDROID_SDK_ROOT"), os.environ.get("ANDROID_HOME")]:
+        if value and Path(value).is_dir():
+            return Path(value)
+    properties = ROOT / "local.properties"
+    if properties.exists():
+        match = re.search(r"^sdk\.dir=(.+)$", properties.read_text(), re.M)
+        if match:
+            return Path(match[1].strip())
+    return Path.home() / ("Library/Android/sdk" if sys.platform == "darwin" else "Android/Sdk")
+
+
+def adb_path():
+    candidate = sdk_root() / "platform-tools/adb"
+    return str(candidate) if candidate.exists() else shutil.which("adb") or "adb"
+
+
+def adb(serial, *args, **kwargs):
+    return command([adb_path(), "-s", serial, *args], **kwargs)
+
+
+def devices():
+    rows = command([adb_path(), "devices"]).splitlines()[1:]
+    return [row.split()[0] for row in rows if len(row.split()) >= 2 and row.split()[1] == "device"]
+
+
+def select_device(requested=None):
+    attached = devices()
+    if requested:
+        if requested not in attached:
+            raise DevError("指定设备未连接或未授权：" + requested)
+        return requested
+    if len(attached) == 1:
+        return attached[0]
+    raise DevError("没有已授权设备；请先执行 tools/dev up" if not attached else "连接了多台设备，请用 --device 指定")
+
+
+def prepare_java():
+    if sys.platform == "darwin" and not os.environ.get("JAVA_HOME"):
+        os.environ["JAVA_HOME"] = command(["/usr/libexec/java_home", "-v", "17"])
+
+
+def build():
+    prepare_java()
+    os.environ.setdefault("ANDROID_HOME", str(sdk_root()))
+    OUTPUT.mkdir(exist_ok=True)
+    print("正在构建独立devLocal APK…", flush=True)
+    result = subprocess.run([str(ROOT / "gradlew"), ":app:assembleDevLocal", ":app:testDevLocalUnitTest", "--console=plain"],
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    (OUTPUT / "build.log").write_text(scrub(result.stdout.decode(errors="replace")))
+    if result.returncode:
+        raise DevError("构建失败，见 local-debug/build.log")
+    if not APK.exists():
+        raise DevError("构建结束但未找到devLocal APK")
+
+
+def boot(args):
+    if args.device:
+        serial = select_device(args.device)
+    else:
+        attached = [d for d in devices() if d.startswith("emulator-")]
+        if len(attached) > 1:
+            raise DevError("存在多个模拟器，请指定 --device")
+        if attached:
+            serial = attached[0]
+        else:
+            emulator = sdk_root() / "emulator/emulator"
+            if not emulator.exists():
+                raise DevError("未安装Android Emulator。先执行 tools/dev setup，完成后再up")
+            avds = command([emulator, "-list-avds"]).splitlines()
+            if AVD not in avds:
+                raise DevError("尚未创建开发AVD，请先执行 tools/dev setup")
+            OUTPUT.mkdir(exist_ok=True)
+            with (OUTPUT / "emulator.log").open("ab") as log:
+                subprocess.Popen([str(emulator), "-avd", AVD, "-no-snapshot-load", "-no-audio", "-no-boot-anim"],
+                                 stdout=log, stderr=log, start_new_session=True)
+            deadline = time.monotonic() + 180
+            serial = None
+            while time.monotonic() < deadline:
+                attached = [d for d in devices() if d.startswith("emulator-")]
+                if len(attached) == 1:
+                    serial = attached[0]
+                    if adb(serial, "shell", "getprop", "sys.boot_completed", check=False) == "1":
+                        break
+                time.sleep(2)
+            else:
+                raise DevError("模拟器启动未完成，见local-debug/emulator.log")
+    if not args.no_build:
+        build()
+    if not APK.exists():
+        raise DevError("请先执行 tools/dev build")
+    adb(serial, "install", "-r", "-t", APK, timeout=120)
+    print("开发包已安装：" + serial + " / " + PACKAGE)
+    return serial
+
+
+def setup(_args):
+    prepare_java()
+    sdk = sdk_root()
+    manager = sdk / "cmdline-tools/latest/bin/sdkmanager"
+    avdmanager = sdk / "cmdline-tools/latest/bin/avdmanager"
+    if not manager.exists():
+        raise DevError("请先安装Android官方Command-line Tools并设置ANDROID_SDK_ROOT")
+    arch = os.uname().machine
+    image = IMAGE if arch in ("arm64", "aarch64") else IMAGE.replace("arm64-v8a", "x86_64")
+    print("安装官方模拟器和API35镜像；如有尚未接受的许可证，将由sdkmanager提示。", flush=True)
+    result = subprocess.run([str(manager), "--install", "emulator", image], cwd=ROOT)
+    if result.returncode:
+        raise DevError("模拟器组件安装失败；检查网络和SDK许可证后重试")
+    if AVD not in command([sdk / "emulator/emulator", "-list-avds"]).splitlines():
+        command([avdmanager, "create", "avd", "--name", AVD, "--package", image], input_data=b"no\n")
+    print("开发AVD已就绪：" + AVD)
+
+
+def read_json(serial, run_id, name):
+    raw = adb(serial, "exec-out", "run-as", PACKAGE, "cat", "files/dev-runs/" + run_id + "/" + name, check=False)
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def app_pid(serial):
+    pids = adb(serial, "shell", "pidof", PACKAGE, timeout=5, check=False).split()
+    return next((pid for pid in pids if re.fullmatch(r"\d+", pid)), None)
+
+
+def scrcpy_path():
+    bundled = OUTPUT / "dependencies" / "scrcpy" / "scrcpy"
+    return shutil.which("scrcpy") or (str(bundled) if os.access(bundled, os.X_OK) else None)
+
+
+def save_session(target, reason):
+    (target / "summary.md").write_text(f"# 手机协同测试\n\n状态：{reason}\n\n请查看 app-logcat.txt 和同目录已保存的异常证据。\n")
+    (OUTPUT / "latest.json").write_text(json.dumps({
+        "runId": target.name, "kind": "phone-session", "directory": str(target)
+    }, ensure_ascii=False))
+
+
+def save_phone_failure(serial, target, line):
+    run = re.search(r"\b(dev-[A-Za-z0-9-]{1,90})\b", line)
+    image = re.search(r"\b(failure-\d+-\d+\.jpg)\b", line)
+    if image:
+        data = adb(serial, "exec-out", "run-as", PACKAGE, "cat",
+                   "files/automation_failures/" + image[1], binary=True, check=False, timeout=10)
+        if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+            (target / image[1]).write_bytes(data)
+    if run:
+        archive = adb(serial, "exec-out", "run-as", PACKAGE, "tar", "-cf", "-", "-C",
+                      "files/dev-runs/" + run[1], ".", binary=True, check=False, timeout=10)
+        if archive:
+            evidence = target / run[1]
+            evidence.mkdir(exist_ok=True)
+            unpack(archive, evidence)
+    save_session(target, "已保留异常证据")
+
+
+def app_crash_blocks(serial):
+    crash = adb(serial, "logcat", "-b", "crash", "-d", "-v", "brief", timeout=10, check=False)
+    return [block for block in re.split(r"(?=E/AndroidRuntime.*FATAL EXCEPTION)", crash)
+            if "Process: " + PACKAGE + "," in block]
+
+
+def phone_session(args):
+    serial = select_device(args.device)
+    mirror_executable = scrcpy_path()
+    if not mirror_executable:
+        raise DevError("缺少 scrcpy，请先安装后再开启投屏")
+    target = OUTPUT / "runs" / ("dev-phone-" + uuid.uuid4().hex[:12])
+    connecting = args.command == "connect"
+    if connecting:
+        boot(args)
+        old_crashes = set(app_crash_blocks(serial))
+        output = adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY, "--es", "dev_mode", args.mode)
+    pid = app_pid(serial)
+    if not pid:
+        if connecting:
+            target.mkdir(parents=True)
+            crashes = [block for block in app_crash_blocks(serial) if block not in old_crashes]
+            (target / "startup.txt").write_text(scrub(output + "\n" + "\n".join(crashes)))
+            save_session(target, "APP 未能启动")
+            raise DevError("APP 未能启动，见 " + str(target / "startup.txt"))
+        raise DevError("手机上没有正在运行的本地调试版，请先打开 APP 或执行 tools/dev connect")
+    target.mkdir(parents=True)
+    print(f"协同测试目录：{target}（Ctrl+C 停止采集）", flush=True)
+    save_session(target, "采集中")
+    env = dict(os.environ, ADB=adb_path())
+    bundled_server = Path(mirror_executable).with_name("scrcpy-server")
+    if bundled_server.is_file():
+        env.setdefault("SCRCPY_SERVER_PATH", str(bundled_server))
+    logger = None
+    failed = False
+    with (target / "mirror.log").open("w") as mirror_log, (target / "app-logcat.txt").open("w", buffering=1) as log:
+        mirror = subprocess.Popen([mirror_executable, "--serial", serial, "--no-audio", "--max-size=1280"],
+                                  env=env, stdout=mirror_log, stderr=subprocess.STDOUT)
+        try:
+            with selectors.DefaultSelector() as selector:
+                logger = subprocess.Popen([adb_path(), "-s", serial, "logcat", "--pid=" + pid,
+                                           "-T", "1", "-v", "threadtime"],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                selector.register(logger.stdout, selectors.EVENT_READ)
+                pending = b""
+                next_check = time.monotonic() + 2
+                while mirror.poll() is None and logger.poll() is None:
+                    if selector.select(timeout=0.5):
+                        chunk = os.read(logger.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        lines = (pending + chunk).split(b"\n")
+                        pending = lines.pop()[-65536:]
+                        for raw in lines:
+                            line = scrub(raw.decode(errors="replace"))
+                            log.write(line + "\n")
+                            if "PlayKeeperDev" in line and "evidence_ready" in line:
+                                failed = True
+                                try:
+                                    save_phone_failure(serial, target, line)
+                                except (DevError, OSError, subprocess.TimeoutExpired) as error:
+                                    log.write("证据采集失败：" + scrub(str(error)) + "\n")
+                            elif ("AndroidRuntime" in line and "FATAL EXCEPTION" in line) or (
+                                    "PlayKeeperDev" in line and "automation_failure" in line):
+                                failed = True
+                                save_session(target, "检测到 APP 异常")
+                    if time.monotonic() >= next_check:
+                        next_check = time.monotonic() + 2
+                        if app_pid(serial) != pid:
+                            failed = True
+                            save_session(target, "原 APP 进程已退出或设备断开")
+                            break
+                    if log.tell() >= 10_000_000:
+                        log.seek(0); log.truncate()
+                        log.write("日志达到 10 MB，已开始新一段。\n")
+                if pending:
+                    log.write(scrub(pending.decode(errors="replace")) + "\n")
+            if mirror.poll() not in (None, 0):
+                raise DevError("投屏退出，请查看 " + str(target / "mirror.log"))
+            if logger.poll() not in (None, 0):
+                failed = True
+                save_session(target, "日志连接已中断")
+            if not failed:
+                save_session(target, "采集已结束")
+        except KeyboardInterrupt:
+            if not failed:
+                save_session(target, "用户结束采集")
+        except (DevError, OSError, subprocess.TimeoutExpired):
+            save_session(target, "投屏或日志连接已中断")
+            raise
+        finally:
+            for process in (logger, mirror):
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+    return 1 if failed else 0
+
+
+def unpack(archive, destination):
+    allowed = {"build-info.json", "events.jsonl", "state.json", "result.json", "page-evidence.json", "summary.md", "screenshot.png"}
+    total = 0
+    try:
+        bundle = tarfile.open(fileobj=io.BytesIO(archive))
+    except tarfile.TarError as error:
+        raise DevError("诊断包不完整，保留结果未知") from error
+    with bundle:
+        for member in bundle.getmembers():
+            if member.isdir():
+                continue
+            name = member.name.removeprefix("./")
+            if name not in allowed or not member.isfile() or member.size > 10_000_000:
+                raise DevError("拒绝导出非白名单文件：" + name)
+            total += member.size
+            if total > 20_000_000:
+                raise DevError("诊断包过大")
+            data = bundle.extractfile(member).read()
+            if name.endswith((".json", ".jsonl", ".md")):
+                data = scrub(data.decode("utf-8")).encode("utf-8")
+            (destination / name).write_bytes(data)
+
+
+def collect_run(serial, run_id, pid=None):
+    if not re.fullmatch(r"dev-[A-Za-z0-9-]{1,90}", run_id):
+        raise DevError("无效runId")
+    target = OUTPUT / "runs" / run_id
+    target.mkdir(parents=True, exist_ok=True)
+    archive = adb(serial, "exec-out", "run-as", PACKAGE, "tar", "-cf", "-", "-C", "files/dev-runs/" + run_id, ".", binary=True)
+    unpack(archive, target)
+    if pid and re.fullmatch(r"\d+", pid):
+        logs = adb(serial, "logcat", "-d", "-v", "threadtime", "--pid=" + pid, timeout=30, check=False)
+        (target / "app-logcat.txt").write_text(scrub(logs))
+    relevant = app_crash_blocks(serial)
+    if relevant:
+        (target / "crash.txt").write_text(scrub("\n".join(relevant)))
+    metadata = {"sourceCommit": command(["git", "rev-parse", "HEAD"]),
+                "workingTreeDirty": bool(command(["git", "status", "--porcelain", "--untracked-files=no"])),
+                "apkSha256": hashlib.sha256(APK.read_bytes()).hexdigest() if APK.exists() else None,
+                "device": serial, "runId": run_id}
+    (target / "host-build-info.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
+    result_path = target / "result.json"
+    result = json.loads(result_path.read_text()) if result_path.exists() else {"status": "interrupted"}
+    (target / "codex-input.md").write_text(
+        "# 请分析这次Play Keeper本地测试\n\n"
+        + "运行：" + run_id + "\n\n结果：" + result.get("status", "unknown")
+        + "\n\n先读取summary.md、state.json、events.jsonl、page-evidence.json和崩溃日志。"
+        + "区分页面识别、动作回读、计数及原生异常；fixture结果不代表真实游戏结果。"
+        + "\n\n不要从未知计数推断0，不要自动重发有消耗的动作。\n")
+    OUTPUT.mkdir(exist_ok=True)
+    (OUTPUT / "latest.json").write_text(json.dumps({"runId": run_id, "directory": str(target)}, ensure_ascii=False))
+    print("Codex可直接读取：" + str(target), flush=True)
+    return result
+
+
+def run_stage(args):
+    serial = select_device(args.device)
+    if args.mode == "live" and not args.allow_live_write:
+        raise DevError("实号领奖需明确追加 --allow-live-write，并在APP确认；先用 tools/dev open --mode live 登录")
+    run_id = "dev-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    adb(serial, "shell", "am", "force-stop", PACKAGE)
+    adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY,
+        "--es", "dev_mode", args.mode, "--es", "dev_scenario", args.scenario,
+        "--es", "dev_account", args.account, "--es", "dev_run_id", run_id,
+        "--ez", "dev_autorun", "true")
+    pid = adb(serial, "shell", "pidof", PACKAGE, check=False).split()
+    pid = pid[0] if pid else None
+    print("测试运行：" + run_id + " / " + args.scenario, flush=True)
+    deadline = time.monotonic() + args.timeout
+    result = None
+    while time.monotonic() < deadline:
+        result = read_json(serial, run_id, "result.json")
+        if result and result.get("status") != "running":
+            break
+        if not adb(serial, "shell", "pidof", PACKAGE, check=False):
+            print("开发APP进程已退出，尝试收集已有记录", flush=True)
+            break
+        time.sleep(1)
+    else:
+        print("等待结束超时，将保留现场并收集已有证据", flush=True)
+    try:
+        result = collect_run(serial, run_id, pid)
+    except DevError:
+        # 初始化或早期崩溃时尚未创建目录，仍需生成电脑端失败记录。
+        target = OUTPUT / "runs" / run_id; target.mkdir(parents=True, exist_ok=True)
+        relevant = app_crash_blocks(serial)
+        (target / "crash.txt").write_text(scrub("\n".join(relevant)))
+        (target / "summary.md").write_text("# 开发运行未初始化\n\n检查crash.txt；没有任务结果，不可当作已领取0项。\n")
+        (target / "result.json").write_text(json.dumps({"runId": run_id, "status": "app_not_initialized"}))
+        (target / "codex-input.md").write_text("请检查summary.md和crash.txt。这次未取得任务计数，不要当作领取0项。\n")
+        (OUTPUT / "latest.json").write_text(json.dumps({"runId": run_id, "directory": str(target)}))
+        raise DevError("测试目录尚未建立，已有崩溃证据保存到 " + str(target))
+    return result
+
+
+def validate_fixture(result, target):
+    scenario = result.get("scenario")
+    state = json.loads((target / "state.json").read_text())
+    if scenario in SUCCESS_SCENARIOS:
+        expected = 0 if scenario == "empty" else 1
+        return (result.get("status") == "ok" and state.get("completableScanVerified") is True
+                and state.get("completableFoundCount") == expected
+                and state.get("completableCompletedCount") == expected
+                and state.get("completableRemainingCount") == 0)
+    return result.get("status") == "error" and state.get("completableScanVerified") is False
+
+
+def parser():
+    root = argparse.ArgumentParser(description=__doc__)
+    sub = root.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor"); sub.add_parser("setup"); sub.add_parser("build"); sub.add_parser("web-test")
+    up = sub.add_parser("up"); up.add_argument("--device"); up.add_argument("--no-build", action="store_true")
+    connect = sub.add_parser("connect", help="安装开发包、启动投屏并持续采集")
+    connect.add_argument("--device", required=True)
+    connect.add_argument("--no-build", action="store_true")
+    connect.add_argument("--mode", choices=["fixture", "live"], default="fixture")
+    attach = sub.add_parser("attach", help="投屏并采集正在运行的开发 APP")
+    attach.add_argument("--device", required=True)
+    op = sub.add_parser("open"); op.add_argument("--device"); op.add_argument("--mode", choices=["fixture", "live"], default="fixture")
+    run = sub.add_parser("run")
+    run.add_argument("--stage", choices=["completed-tasks"], default="completed-tasks")
+    run.add_argument("--mode", choices=["fixture", "live"], default="fixture")
+    run.add_argument("--scenario", choices=SCENARIOS, default="green-dot")
+    run.add_argument("--account", default="fixture-account", type=account_label)
+    run.add_argument("--device"); run.add_argument("--allow-live-write", action="store_true")
+    run.add_argument("--timeout", type=int, default=120)
+    matrix = sub.add_parser("matrix"); matrix.add_argument("--device")
+    collect = sub.add_parser("collect"); collect.add_argument("--device")
+    collect.add_argument("--latest", action="store_true"); collect.add_argument("--run-id")
+    return root
+
+
+def account_label(value):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value):
+        raise argparse.ArgumentTypeError("account仅为日志标签，只允许字母数字下划线横线，不接收密码或登录名")
+    return value
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        if args.command == "doctor":
+            print("SDK:", sdk_root()); print("ADB:", adb_path()); print("已连接设备:", devices())
+            print("模拟器已安装:", (sdk_root() / "emulator/emulator").exists())
+            print("scrcpy:", scrcpy_path() or "未安装")
+            print("开发APK:", APK if APK.exists() else "尚未构建")
+        elif args.command == "setup": setup(args)
+        elif args.command == "build": build()
+        elif args.command == "web-test":
+            return subprocess.run([sys.executable, str(ROOT / "tools/dev_web_test.py")], cwd=ROOT).returncode
+        elif args.command == "up": boot(args)
+        elif args.command in ("connect", "attach"):
+            return phone_session(args)
+        elif args.command == "open":
+            serial = select_device(args.device)
+            adb(serial, "shell", "am", "force-stop", PACKAGE)
+            adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY, "--es", "dev_mode", args.mode)
+        elif args.command == "run":
+            result = run_stage(args)
+            if result.get("status") != "ok": return 1
+        elif args.command == "matrix":
+            results = []
+            serial = select_device(args.device)
+            for scenario in SCENARIOS:
+                ns = argparse.Namespace(device=serial, mode="fixture", scenario=scenario, account="fixture-account", timeout=120, allow_live_write=False)
+                result = run_stage(ns)
+                latest = json.loads((OUTPUT / "latest.json").read_text())
+                results.append({"scenario": scenario, "passed": validate_fixture(result, Path(latest["directory"])), "runId": result.get("runId")})
+            (OUTPUT / "matrix.json").write_text(json.dumps(results, indent=2, ensure_ascii=False))
+            print(json.dumps(results, indent=2, ensure_ascii=False))
+            return 0 if all(row["passed"] for row in results) else 1
+        elif args.command == "collect":
+            serial = select_device(args.device)
+            run_id = args.run_id
+            if not run_id and args.latest:
+                rows = adb(serial, "shell", "run-as", PACKAGE, "ls", "files/dev-runs").splitlines()
+                valid = sorted(r for r in rows if re.fullmatch(r"dev-[A-Za-z0-9-]{1,90}", r))
+                if valid: run_id = valid[-1]
+            if not run_id: raise DevError("请指定 --latest 或 --run-id")
+            collect_run(serial, run_id)
+        return 0
+    except (DevError, OSError, subprocess.TimeoutExpired) as error:
+        print("本地调试未完成：" + scrub(str(error)), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,10 @@
 # Play Keeper 远程中继服务
 
+## v2.0.11 正式版
+
+- 先更新 Relay，再覆盖安装 Android 2.0.11（2001105）。展开挂机脚本中的每段记录查看 VPS 首次确认时间。买方副本与卖方收尾分别从购买核验开始计时。
+- 计划保存 legRecords。命令携带 rewardRunId、rewardLegIndex、rewardRole。账号遥测 relayReturnRewards 提供 runId、legIndex、account、role、outcome（claimed、none、failed）、可选 completed 和 step。
+
 ## v2.0.10-rc3 SG 兼容性候选版
 
 - 当前账号高级操作新增“只读接口观察”，从 Android 获取不含令牌的地图、任务、背包、仓库、技能与云挂机摘要。

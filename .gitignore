@@ -17,3 +17,5 @@ dist/*-ui-qa/
 captures/
 externalNativeBuild/
 .cxx/
+local-debug/
+tools/**/__pycache__/

@@ -24,6 +24,55 @@ function telemetry(accountIndex, automation) {
   return { accounts: [{ index: accountIndex, automation }] };
 }
 
+test("leg evidence survives restart, duplicates and parallel cleanup", () => {
+  let clock = 1000;
+  const create = () => new EightAccountPlan({ emitAction() {}, now: () => clock });
+  const plan = create();
+  const { runId } = plan.start([route()[0], route()[6], route().at(-1)], { claimBeforeReturn: true });
+  const listed = { task: "equipment_sell", status: "running", equipmentListedInBatch: 5 };
+  assert.equal(plan.snapshot().legRecords[0].listedAt, undefined);
+  clock = 2000;
+  plan.onTelemetry(d2, telemetry(0, listed));
+  clock = 3000;
+  plan.onTelemetry(d2, telemetry(0, listed));
+  const buyer = { equipmentTransferLastRunAt: 123, task: "dungeon_queue", status: "running" };
+  plan.onTelemetry(d2, telemetry(3, buyer));
+  const restored = create();
+  restored.restore(plan.snapshot());
+  assert.ok(!restored.outstandingActionsForDevice(d2).some(action =>
+    ["run_equipment_buy", "run_equipment_sell"].includes(action.command)));
+  clock = 4000;
+  restored.onTelemetry(d2, telemetry(3, { ...buyer, dungeonLastRunAt: 222 }));
+  clock = 5000;
+  const returned = { task: "temple", status: "ok", updatedAt: 444, finalEquipLastRunAt: 333 };
+  restored.onTelemetry(d2, telemetry(3, { ...buyer, ...returned, dungeonLastRunAt: 222,
+    inventoryLastRunAt: 400, inventoryStatus: "ok",
+    relayReturnRewards: { runId, legIndex: 0, role: "buyer", outcome: "claimed", completed: 2 } }));
+  clock = 6000;
+  restored.onTelemetry(d2, telemetry(0, { ...returned,
+    relayReturnRewards: { runId, legIndex: 0, role: "seller", outcome: "failed", step: "扫描" } }));
+  clock = 7000;
+  restored.onTelemetry(d2, telemetry(3, { ...returned, auctionLastRunAt: 555 }));
+  const [record] = restored.snapshot().legRecords;
+  assert.deepEqual([record.startedAt, record.sellCommandAt, record.listedAt, record.verifiedAt,
+    record.dungeonAt, record.buyerReturnedAt, record.sellerReturnedAt, record.endedAt],
+    [1000, 1000, 2000, 3000, 4000, 5000, 6000, 7000]);
+  assert.equal(record.buyer.reward.count, 2);
+  assert.equal(record.seller.reward.outcome, "failed");
+  for (const enabled of [false, true]) {
+    const next = create();
+    const started = next.start(route(), { claimBeforeReturn: enabled });
+    assert.equal(started.legRecords[0].buyer.reward, undefined);
+    next.onTelemetry(d1, telemetry(0, { relayReturnRewards: {
+      runId: started.runId, legIndex: 0, role: "buyer", outcome: "none" } }));
+    assert.equal(next.snapshot().legRecords[0].buyer.reward?.outcome, enabled ? "none" : undefined);
+  }
+  const legacy = create().restore({ status: "success", history: [
+    { legIndex: 0, seller: "hao", buyer: "hao6", completedAt: 1000 }] });
+  assert.equal(legacy.history.length, 1);
+  assert.deepEqual(legacy.legRecords, []);
+});
+
 test("resolves the required route from the two live device account labels", () => {
   const summaries = [
     { deviceId: d1, telemetry: { accounts: [
@@ -835,4 +884,38 @@ test("accepts a closed relay route with sixteen unique accounts", () => {
   assert.equal(snapshot.fullRoute.length, 17);
   assert.equal(snapshot.status, "running");
   assert.equal(actions[0].accountLabel, "account1");
+});
+
+test("resumes only the first unverified buyer finish step after confirmed transfer and dungeon", () => {
+  for (const [stage, evidence] of [
+    ["equip", {}],
+    ["inventory", { finalEquipLastRunAt: 2_100, inventoryLastRunAt: 1_999, inventoryStatus: "ok" }],
+    ["return", { finalEquipLastRunAt: 2_100, inventoryLastRunAt: 2_200, inventoryStatus: "ok" }]
+  ]) {
+    const actions = [];
+    const customRoute = [route()[0], route()[6], route().at(-1)];
+    const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
+    plan.start(customRoute, { returnMaps: { hao6: "绘画小屋" } });
+    plan.onTelemetry(d2, telemetry(0, {
+      task: "equipment_sell", status: "running", equipmentListedInBatch: 5
+    }));
+    const buyer = { task: "dungeon_queue", status: "error", lastMessage: "orientation_clicked",
+      equipmentTransferLastRunAt: 1_900, dungeonLastRunAt: 2_000, ...evidence };
+    plan.onTelemetry(d2, telemetry(3, buyer));
+    assert.equal(plan.snapshot().status, "intervention");
+
+    actions.length = 0;
+    plan.resume(customRoute.map(entry => entry.accountLabel === "hao6"
+      ? { ...entry, automation: buyer } : entry), "hao6");
+    assert.equal(actions.some(action => ["run_equipment_sell", "run_equipment_buy",
+      "run_dungeon_sequence"].includes(action.command)), false);
+    assert.equal(actions.at(-2).parameters.map, "绘画小屋");
+    assert.equal(actions.at(-1).command, "resume_dungeon_finish");
+    assert.equal(actions.at(-1).parameters.stage, stage);
+    plan.onTelemetry(d2, telemetry(3, {
+      ...buyer, task: "temple", status: "ok", finalEquipLastRunAt: 2_100,
+      inventoryLastRunAt: 2_200, inventoryStatus: "ok", updatedAt: 2_300
+    }));
+    assert.equal(plan.snapshot().phase, "resource_auction_running");
+  }
 });

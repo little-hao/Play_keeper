@@ -58,6 +58,11 @@ final class AutomationCoordinator {
         void showMessage(String message);
 
         void requestTempleConfirmation(int accountIndex, String message, long deadlineAt);
+
+        // 本地测试只替换外部环境；页面操作和领奖证据沿用正式流程。
+        default boolean offlineDebugFixture() { return false; }
+
+        default void onTaskPageProbe(int accountIndex, String result) {}
     }
 
     static final long DEFAULT_SELL_INTERVAL_MS = 12L * 60L * 60L * 1000L;
@@ -601,7 +606,7 @@ final class AutomationCoordinator {
         state.updatedAt = state.startedAt;
         state.manualRun = false;
         state.orientationRecoveryClicked = false;
-        state.sellerCleanupReloaded = false;
+        state.petEquipmentRecoveryReloaded = false;
         host.onAutomationChanged();
         WebView view;
         try {
@@ -613,7 +618,7 @@ final class AutomationCoordinator {
         host.prepareAutomation(accountIndex, true);
         host.openHome(accountIndex);
         List<String> items = parseEquipmentItems(equipmentItemsText(accountIndex));
-        postTask(accountIndex, () -> preparePetEquipment(accountIndex, view, items, true,
+        postTask(accountIndex, () -> preparePetEquipment(accountIndex, items, true,
                 PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE, false, 0), 1_800L);
     }
 
@@ -622,6 +627,35 @@ final class AutomationCoordinator {
         states[accountIndex].dailyRoutineMode = false;
         states[accountIndex].dailyRoutineRunId = "";
         runDungeonQueue(accountIndex, true, false);
+    }
+
+    void resumeDungeonFinish(int accountIndex, String stage) {
+        requireAccount(accountIndex);
+        if (!List.of("equip", "inventory", "return").contains(stage)
+                || preferences.getLong(PREF_DUNGEON_LAST + accountIndex, 0L) <= 0) {
+            throw new IllegalArgumentException("缺少已完成副本记录或收尾阶段无效");
+        }
+        RuntimeState state = states[accountIndex];
+        state.epoch.advance();
+        state.busy = true;
+        state.status = "running";
+        state.task = "dungeon_queue";
+        state.startedAt = System.currentTimeMillis();
+        state.manualRun = false;
+        state.dailyRoutineMode = false;
+        state.dailyRoutineRunId = "";
+        state.dungeonCompletionMessage = "继续已完成副本的收尾";
+        switch (stage) {
+            case "equip":
+                startFinalEquipmentAndInventory(accountIndex, false, state.dungeonCompletionMessage);
+                break;
+            case "inventory":
+                finishDungeonsWithInventory(accountIndex, false);
+                break;
+            case "return":
+                restoreAfkAndRunTemple(accountIndex, false, state.dungeonCompletionMessage);
+                break;
+        }
     }
 
     void runDailyRoutineNow(int accountIndex, String runId, String itemText,
@@ -934,11 +968,13 @@ final class AutomationCoordinator {
                 ? state.recoveryCompletableEvidence : state.mainCompletableEvidence;
     }
 
-    void armRelayRewards(int accountIndex, String runId, int legIndex) {
+    void armRelayRewards(int accountIndex, String runId, int legIndex, String role, String account) {
         RuntimeState state = states[accountIndex];
         if (!state.busy || !runId.matches("[A-Za-z0-9._:-]{1,100}") || legIndex < 0) return;
         state.relayRewardEpoch = state.epoch.current();
         state.relayRewardKey = runId + ":" + legIndex;
+        state.rewardRole = "seller".equals(role) ? "seller" : "buyer";
+        state.rewardAccount = account;
         state.relayRewardAttempted = false;
     }
 
@@ -951,16 +987,28 @@ final class AutomationCoordinator {
         if (!relayRewardsArmed(state) || state.relayRewardAttempted) return false;
         state.relayRewardAttempted = true;
         String key = state.relayRewardKey;
-        String checkpoint = "relay_reward_verified_" + accountIndex
-                + "_" + key.substring(key.lastIndexOf(':') + 1);
-        if (key.equals(preferences.getString(checkpoint, ""))) return false;
+        String leg = key.substring(key.lastIndexOf(':') + 1);
+        String checkpoint = "relay_result_" + state.rewardAccount + "_" + state.rewardRole + "_" + leg;
+        String latest = "relay_latest_" + accountIndex;
+        JSONObject saved = decodeReward(preferences.getString(checkpoint, ""));
+        if (saved != null && key.equals(saved.optString("runId") + ":" + saved.optInt("legIndex"))) {
+            preferences.edit().putString(latest, saved.toString()).apply();
+            return false;
+        }
+        if (key.equals(preferences.getString("relay_reward_verified_" + accountIndex + "_" + leg, ""))) {
+            return false;
+        }
         String previousPhase = state.activeCompletablePhase;
         state.activeCompletablePhase = "relay_return";
         state.relayRewardEvidence.start(key, "relay_return");
         updateState(accountIndex, "返回挂机前正在领取可完成奖励");
         completeAvailableTasksAfterDungeons(accountIndex, view, () -> {
-            if (state.relayRewardEvidence.verified()) {
-                preferences.edit().putString(checkpoint, key).apply();
+            try {
+                JSONObject result = relayResult(state);
+                preferences.edit().putString(checkpoint, result.toString())
+                        .putString(latest, result.toString()).apply();
+            } catch (JSONException error) {
+                updateState(accountIndex, "领奖结果保存失败");
             }
             state.activeCompletablePhase = previousPhase;
             // Returning reloads the helper and closes the task dialog.
@@ -987,19 +1035,36 @@ final class AutomationCoordinator {
         return value;
     }
 
+    private JSONObject decodeReward(String value) {
+        if (value == null || value.isEmpty()) return null;
+        try {
+            return new JSONObject(value);
+        } catch (JSONException error) {
+            return null;
+        }
+    }
+
+    private JSONObject relayResult(RuntimeState state) throws JSONException {
+        CompletableTaskEvidence evidence = state.relayRewardEvidence;
+        JSONObject reward = completableEvidenceJson(evidence);
+        int separator = evidence.runId.lastIndexOf(':');
+        reward.put("runId", evidence.runId.substring(0, separator));
+        reward.put("legIndex", Integer.parseInt(evidence.runId.substring(separator + 1)));
+        reward.put("role", state.rewardRole);
+        reward.put("account", state.rewardAccount);
+        reward.put("outcome", evidence.verified() ? (evidence.completed > 0 ? "claimed" : "none") : "failed");
+        if (!evidence.verified()) {
+            reward.put("step", evidence.found > 0 ? "领取复核" :
+                    evidence.detail.contains("missing_entry") ? "打开任务页" : "扫描任务");
+        }
+        return reward;
+    }
+
     void appendAccountTelemetry(JSONObject account, int accountIndex) throws JSONException {
         RuntimeState state = states[accountIndex];
         JSONObject automation = new JSONObject();
-        if (state.relayRewardEvidence.hasRun()) {
-            JSONObject reward = completableEvidenceJson(state.relayRewardEvidence);
-            String key = state.relayRewardEvidence.runId;
-            int separator = key.lastIndexOf(':');
-            reward.put("runId", key.substring(0, separator));
-            reward.put("legIndex", Integer.parseInt(key.substring(separator + 1)));
-            reward.put("outcome", state.relayRewardEvidence.verified()
-                    ? (state.relayRewardEvidence.completed > 0 ? "claimed" : "nothing_to_claim")
-                    : (CompletableTaskEvidence.STATUS_RUNNING.equals(state.relayRewardEvidence.status)
-                    ? "running" : "failed"));
+        JSONObject reward = decodeReward(preferences.getString("relay_latest_" + accountIndex, ""));
+        if (reward != null && reward.optString("account").equals(account.optString("label"))) {
             automation.put("relayReturnRewards", reward);
         }
         List<String> auctionItems = parseAuctionItems(auctionItemsText(accountIndex));
@@ -1289,7 +1354,7 @@ final class AutomationCoordinator {
         host.prepareAutomation(accountIndex, true);
         if (selling) {
             postTask(accountIndex, () -> preparePetEquipment(
-                    accountIndex, view, items, false,
+                    accountIndex, items, false,
                     PetEquipmentNext.SELL_TO_EXCHANGE, manual, 0), 1_800L);
         } else {
                 postTask(accountIndex, () -> navigateToEquipmentExchange(
@@ -1297,18 +1362,28 @@ final class AutomationCoordinator {
         }
     }
 
-    private void preparePetEquipment(int accountIndex, WebView view, List<String> items,
+    private void preparePetEquipment(int accountIndex, List<String> items,
                                      boolean equip, PetEquipmentNext next,
                                      boolean manual, int attempt) {
         if (!isPetEquipmentStepActive(accountIndex, next)) return;
+        WebView currentView;
+        try {
+            currentView = host.requireWebView(accountIndex);
+        } catch (RuntimeException error) {
+            finish(accountIndex, states[accountIndex].task, "error",
+                    "穿戴准备：当前账号 WebView 未就绪", manual);
+            return;
+        }
         String action = equip ? "一键穿装备" : "一键脱装备";
         boolean sellerCleanup = next == PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE;
+        boolean finishingDungeon = next == PetEquipmentNext.DUNGEON_FINISH_EQUIP_TO_INVENTORY;
         String script = "(function(){"
                 + "const visible=e=>e&&e.getClientRects().length>0;"
                 + "const clean=e=>(e?.textContent||'').replace(/\\s+/g,'');"
                 + orientationRecoveryScript(accountIndex)
                 + SELLER_WEAR_COUNT_SCRIPT
-                + "const perform=e=>{const before=filled();e.click();return 'action_clicked|'+before;};"
+                + "const perform=e=>{if(e.disabled||e.getAttribute('aria-disabled')==='true')return 'action_disabled';"
+                + "const before=filled();e.click();return 'action_clicked|'+before;};"
                 + "const direct=document.querySelector(" + JSONObject.quote(
                         equip ? ".chuan-btn" : ".tuo-btn") + ");"
                 + "if(visible(direct))return perform(direct);"
@@ -1322,7 +1397,7 @@ final class AutomationCoordinator {
                 + "if(pet){pet.click();return 'pet_clicked';}"
                 + "const game=all.find(e=>exact(e,'进入主游戏'));"
                 + "if(game){game.click();return 'game_clicked';}return 'missing';})()";
-        evaluateTask(accountIndex, view, script, encoded -> {
+        evaluateTask(accountIndex, currentView, script, encoded -> {
             // A remote plan can cancel equipment_sell and immediately start seller_cleanup.
             // Ignore the old WebView callback so it cannot unequip the seller again or reopen
             // the exchange after the cleanup task has taken ownership of this account.
@@ -1332,51 +1407,55 @@ final class AutomationCoordinator {
                     || "orientation_waiting".equals(result)) {
                 states[accountIndex].orientationRecoveryClicked = true;
                 host.prepareAutomation(accountIndex, true);
-                if (sellerCleanup && attempt >= 5 && !states[accountIndex].sellerCleanupReloaded) {
-                    states[accountIndex].sellerCleanupReloaded = true;
-                    updateState(accountIndex, "卖方收尾／横屏恢复：重新载入主游戏并复查穿戴页面");
+                if ((sellerCleanup || finishingDungeon) && attempt >= 5 && !states[accountIndex].petEquipmentRecoveryReloaded) {
+                    states[accountIndex].petEquipmentRecoveryReloaded = true;
+                    updateState(accountIndex, "穿戴准备／横屏恢复：重新载入主游戏并复查装备页");
                     host.openHome(accountIndex);
                     postTask(accountIndex, () -> preparePetEquipment(
-                            accountIndex, host.requireWebView(accountIndex), items, equip,
+                            accountIndex, items, equip,
                             next, manual, attempt + 1), 4_000L);
                 } else if (attempt < MANUAL_RECOVERY_ATTEMPTS) {
                     updateState(accountIndex, "正在等待桌面横屏画面稳定");
                     postTask(accountIndex, () -> preparePetEquipment(
-                            accountIndex, view, items, equip, next, manual, attempt + 1), 1_500L);
+                            accountIndex, items, equip, next, manual, attempt + 1), 1_500L);
                 } else {
                     finish(accountIndex, states[accountIndex].task, "error",
-                            (next == PetEquipmentNext.SELLER_REEQUIP_TO_TEMPLE ? "卖方收尾／" : "")
-                                    + "横屏恢复失败（" + result + "），已暂停等待手动介入", manual);
+                            "穿戴准备／横屏恢复超时，末次状态：" + result, manual);
                 }
             } else if (result.startsWith("action_clicked|")) {
                 if (sellerCleanup) {
                     int before = Integer.parseInt(result.substring("action_clicked|".length()));
-                    postTask(accountIndex, () -> verifySellerWear(accountIndex, view, items,
+                    postTask(accountIndex, () -> verifySellerWear(accountIndex, currentView, items,
                             before, 0), 900L);
+                    return;
+                }
+                if (finishingDungeon) {
+                    postTask(accountIndex, () -> verifyDungeonFinishWear(accountIndex, items,
+                            manual, 0), 900L);
                     return;
                 }
                 updateState(accountIndex, equip ? "已执行一键穿装备" : "已执行一键脱装备");
                 if (equip) {
                     continueAfterPetEquipmentAction(
-                            accountIndex, view, items, next, manual);
+                            accountIndex, currentView, items, next, manual);
                 } else {
                     postTask(accountIndex, () -> verifyPetEquipmentUnequipped(
-                            accountIndex, view, items, next, manual, attempt), 1_200L);
+                            accountIndex, currentView, items, next, manual, attempt), 1_200L);
                 }
             } else if (result.endsWith("_clicked") && attempt < MANUAL_RECOVERY_ATTEMPTS) {
                 postTask(accountIndex, () -> preparePetEquipment(
-                        accountIndex, view, items, equip, next, manual, attempt + 1), 1_500L);
+                        accountIndex, items, equip, next, manual, attempt + 1), 1_500L);
             } else if (attempt == 0) {
                 host.openHome(accountIndex);
                 postTask(accountIndex, () -> preparePetEquipment(
-                        accountIndex, view, items, equip, next, manual, 1), 4_000L);
+                        accountIndex, items, equip, next, manual, 1), 4_000L);
             } else if (attempt < MANUAL_RECOVERY_ATTEMPTS) {
                 updateState(accountIndex, "等待页面加载或手动打开“宠物资料”（最多30秒）");
                 postTask(accountIndex, () -> preparePetEquipment(
-                        accountIndex, view, items, equip, next, manual, attempt + 1), 1_500L);
+                        accountIndex, items, equip, next, manual, attempt + 1), 1_500L);
             } else {
                 finish(accountIndex, states[accountIndex].task, "error",
-                        "30秒内未找到“宠物资料 → " + action + "”，已保留桌面横屏现场", manual);
+                        "穿戴准备／装备页未就绪（" + action + "），末次状态：" + result, manual);
             }
         });
     }
@@ -1387,6 +1466,35 @@ final class AutomationCoordinator {
             + ".filter(e=>/item(?:[1-9]|1[0-2])(?:\\s|$)/.test(e.className||''));"
             + "if(slots.length<10)return -1;return slots.filter(e=>{const img=e.querySelector('img[src]');"
             + "return img&&img.src&&!img.src.includes('/PetInfo/zb04.png');}).length;};";
+
+    private void verifyDungeonFinishWear(int accountIndex, List<String> items,
+                                         boolean manual, int attempt) {
+        PetEquipmentNext next = PetEquipmentNext.DUNGEON_FINISH_EQUIP_TO_INVENTORY;
+        if (!isPetEquipmentStepActive(accountIndex, next)) return;
+        WebView view;
+        try {
+            view = host.requireWebView(accountIndex);
+        } catch (RuntimeException error) {
+            finish(accountIndex, "dungeon_queue", "error", "穿戴复核：当前账号 WebView 未就绪", manual);
+            return;
+        }
+        int required = EquipmentTransferAudit.requiredEquipmentSlots(items);
+        String script = "(function(){const visible=e=>e&&e.getClientRects().length>0;"
+                + SELLER_WEAR_COUNT_SCRIPT + "return String(filled());})()";
+        evaluateTask(accountIndex, view, script, encoded -> {
+            String observed = decodeString(encoded);
+            int filled = observed.matches("-?\\d{1,2}") ? Integer.parseInt(observed) : -1;
+            if (filled >= required) {
+                continueAfterPetEquipmentAction(accountIndex, view, items, next, manual);
+            } else if (attempt < 8) {
+                postTask(accountIndex, () -> verifyDungeonFinishWear(accountIndex, items,
+                        manual, attempt + 1), 900L);
+            } else {
+                finish(accountIndex, "dungeon_queue", "error",
+                        "穿戴复核超时：末次装备栏 " + filled + "/" + required, manual);
+            }
+        });
+    }
 
     private void verifySellerWear(int accountIndex, WebView view, List<String> items,
                                   int before, int attempt) {
@@ -1446,7 +1554,7 @@ final class AutomationCoordinator {
                                 ? "一键脱装备后仍检测到主宠穿戴" + filled + "件，正在重试"
                                 : "尚未读取到主宠装备栏，正在重新打开宠物资料复核");
                 postTask(accountIndex, () -> preparePetEquipment(
-                        accountIndex, view, items, false, next, manual, attempt + 1), 1_200L);
+                        accountIndex, items, false, next, manual, attempt + 1), 1_200L);
                 return;
             }
             finish(accountIndex, states[accountIndex].task, "error",
@@ -1476,7 +1584,7 @@ final class AutomationCoordinator {
                 break;
             case BUYER_UNEQUIP_THEN_EQUIP:
                 postTask(accountIndex, () -> preparePetEquipment(
-                        accountIndex, view, items, true,
+                        accountIndex, items, true,
                         PetEquipmentNext.BUYER_EQUIP_TO_DUNGEONS,
                         manual, 0), 1_200L);
                 break;
@@ -1652,7 +1760,7 @@ final class AutomationCoordinator {
                 }
             } else {
                 updateState(accountIndex, "目标装备购买完成，正在先一键脱装备");
-                preparePetEquipment(accountIndex, view, items, false,
+                preparePetEquipment(accountIndex, items, false,
                         PetEquipmentNext.BUYER_UNEQUIP_THEN_EQUIP, manual, 0);
             }
             return;
@@ -3708,13 +3816,22 @@ final class AutomationCoordinator {
         host.prepareAutomation(accountIndex, false);
         host.openAfk(accountIndex);
         postTask(accountIndex, () -> runInventorySnapshot(accountIndex, manual, false,
-                () -> restoreAfkAndRunTemple(accountIndex, manual, completedMessage)), 4_000L);
+                () -> {
+                    if (!"ok".equals(preferences.getString(PREF_INVENTORY_STATUS + accountIndex, ""))) {
+                        finish(accountIndex, "dungeon_queue", "error",
+                                "背包检查：" + preferences.getString(PREF_INVENTORY_ERROR + accountIndex,
+                                        "当前页面未提供背包快照"), manual);
+                        return;
+                    }
+                    restoreAfkAndRunTemple(accountIndex, manual, completedMessage);
+                }), 4_000L);
     }
 
     private void startFinalEquipmentAndInventory(int accountIndex, boolean manual,
                                                   String completedMessage) {
         RuntimeState state = states[accountIndex];
         state.task = "dungeon_queue";
+        state.petEquipmentRecoveryReloaded = false;
         state.dungeonCompletionMessage = completedMessage;
         state.orientationRecoveryClicked = false;
         updateState(accountIndex, completedMessage + "，正在一键穿戴剩余装备");
@@ -3722,7 +3839,7 @@ final class AutomationCoordinator {
         host.openHome(accountIndex);
         List<String> equipment = parseEquipmentItems(equipmentItemsText(accountIndex));
         postTask(accountIndex, () -> preparePetEquipment(accountIndex,
-                host.requireWebView(accountIndex), equipment, true,
+                equipment, true,
                 PetEquipmentNext.DUNGEON_FINISH_EQUIP_TO_INVENTORY, manual, 0), 4_000L);
     }
 
@@ -3806,53 +3923,10 @@ final class AutomationCoordinator {
     private void completeAvailableTasksAfterDungeons(int accountIndex, WebView view,
                                                       Runnable continuation, int attempt,
                                                       int maxAttempts) {
-        String script = "(function(){if(location.hostname!=='sgplay.cc'||location.pathname!=='/AFK.html'"
-                + "||!/^#\\/hang(?:[/?]|$)/.test(location.hash))return 'retry|waiting_for_afk';"
-                + "const visible=e=>{if(!e||e.getClientRects().length===0)return false;"
-                + "const r=e.getBoundingClientRect();return r.width>0&&r.height>0};"
-                + "const clean=e=>(e?.textContent||'').replace(/\\s+/g,'').trim();"
-                + "const all=s=>Array.from(document.querySelectorAll(s)).filter(visible);"
-                + "const dialogs=all('.task-modal,.task-content,[role=dialog],.uni-popup__wrapper');"
-                + "const content=dialogs.find(e=>/(任务列表|已接受的任务|可完成任务)/.test(clean(e)));"
-                + "if(!content){const entry=all('[name=\"任务\"],button,uni-button,[role=button],view,uni-view,a,div,span')"
-                + ".filter(e=>(e.getAttribute('name')||'')==='任务'||/^(?:📋)?任务$/.test(clean(e)))"
-                + ".sort((a,b)=>a.getBoundingClientRect().width*a.getBoundingClientRect().height-b.getBoundingClientRect().width*b.getBoundingClientRect().height)[0];"
-                + "if(!entry)return 'retry|missing_entry';window.__pkAcceptedTabOpened=false;entry.click();return 'retry|opened';}"
-                + "const scoped=s=>Array.from(content.querySelectorAll(s)).filter(visible);"
-                + "const confirm=dialogs.flatMap(d=>Array.from(d.querySelectorAll('button,uni-button,[role=button],view,uni-view,div,span'))).filter(visible)"
-                + ".find(e=>/^(确定|确认)$/.test(clean(e))&&!e.disabled);"
-                + "if(confirm&&window.__pkTaskActionPending){const task=window.__pkTaskActionPending;"
-                + "window.__pkTaskActionPending='';window.__pkTaskAwaitingVerification=task;confirm.click();return 'retry|confirmed';}"
-                + "const action=scoped('button,uni-button,[role=button],view,uni-view,div,span')"
-                + ".find(e=>/^(完成|领取|领取奖励|提交)$/.test(clean(e))&&!e.disabled);"
-                + "if(action&&window.__pkAcceptedTaskSelection){const task=window.__pkAcceptedTaskSelection;"
-                + "window.__pkAcceptedTaskSelection='';window.__pkTaskActionPending=task;"
-                + "window.__pkTaskAwaitingVerification=task;action.click();return 'action_clicked|'+task;}"
-                + "const acceptedTab=all('.task-tab,[role=tab],.uni-tab-item,view,uni-view,button,uni-button')"
-                + ".find(e=>clean(e).startsWith('已接受的任务'));"
-                + "if(acceptedTab&&!window.__pkAcceptedTabOpened){window.__pkAcceptedTabOpened=true;acceptedTab.click();return 'retry|accepted_tab';}"
-                + "const sections=Array.from(content.querySelectorAll('.task-section,[class*=task-list],[class*=taskList]')).filter(visible);"
-                + "const accepted=sections.find(e=>clean(e).includes('已接受的任务'))||content;"
-                + "const tasks=Array.from(accepted.querySelectorAll('.task-items>.task-item,.task-list>.task-item,.task-item,li')).filter(visible);"
-                + "const rgb=s=>{const m=(s||'').match(/rgba?\\((\\d+)[, ]+(\\d+)[, ]+(\\d+)/);return m?m.slice(1).map(Number):null};"
-                + "const green=n=>{if(!visible(n))return false;const r=n.getBoundingClientRect(),cs=getComputedStyle(n);"
-                + "const values=[rgb(cs.backgroundColor),rgb(cs.color),rgb(cs.borderColor)].filter(Boolean);"
-                + "const isGreen=values.some(c=>c[1]>80&&c[1]>c[0]*1.22&&c[1]>c[2]*1.08);"
-                + "const round=(r.width>=5&&r.width<=30&&r.height>=5&&r.height<=30&&Math.abs(r.width-r.height)<=5);"
-                + "return isGreen&&round&&(/dot|point|status|success|finish|complete|ok/i.test(n.className||'')||parseFloat(cs.borderRadius)>=r.width*.35)};"
-                + "const awaiting=window.__pkTaskAwaitingVerification||'';if(awaiting){"
-                + "if(!tasks.length&&!/(暂无任务|共0个)/.test(clean(content)))return 'retry|completion_pending';"
-                + "const still=tasks.some(e=>{const t=clean(e);const same=t.includes(awaiting)||awaiting.includes(t);"
-                + "return same&&Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green)});"
-                + "if(!still){window.__pkTaskAwaitingVerification='';window.__pkTaskActionPending='';"
-                + "return 'completed_verified|'+awaiting;}return 'retry|completion_pending';}"
-                + "const completed=tasks.find(e=>Array.from(e.querySelectorAll('i,span,div,view,uni-view')).some(green));"
-                + "if(completed){const name=clean(completed);window.__pkAcceptedTaskSelection=name;"
-                + "completed.scrollIntoView({block:'center'});completed.click();return 'task_selected|'+name;}"
-                + "if(window.__pkAcceptedTabOpened&&(tasks.length||/(暂无任务|共0个)/.test(clean(content))))return 'done';"
-                + "return 'retry|missing_accepted_list';})()";
+        String script = CompletedTaskPageScript.SCRIPT;
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
+            if (BuildConfig.LOCAL_DEV_ENABLED) host.onTaskPageProbe(accountIndex, result);
             if (result.startsWith("completed_verified|")) {
                 RuntimeState state = states[accountIndex];
                 activeCompletableEvidence(state).recordCompleted();
@@ -3934,6 +4008,11 @@ final class AutomationCoordinator {
             evidence.verifyNoRemaining();
             postTask(accountIndex, continuation, 400L);
         };
+        if (BuildConfig.LOCAL_DEV_ENABLED && host.offlineDebugFixture()) {
+            // 模拟页面没有游戏会话，禁止借用任何登录态或访问真实游戏接口。
+            finishScan.accept(-1);
+            return;
+        }
         evaluateTask(accountIndex, view, AfkApiClient.SESSION_EXTRACTION_SCRIPT, encoded -> {
             JSONObject session = decodeObject(encoded);
             AfkApiClient.Session credentials = session == null ? null : new AfkApiClient.Session(
@@ -4249,10 +4328,10 @@ final class AutomationCoordinator {
             state.updatedAt = state.startedAt;
             state.manualRun = manual;
             host.onAutomationChanged();
-            host.prepareAutomation(accountIndex, false);
         }
         WebView view;
         try {
+            if (completion == null && attempt == 0) host.prepareAutomation(accountIndex, false);
             view = host.requireWebView(accountIndex);
         } catch (RuntimeException error) {
             preserveInventorySnapshot(accountIndex, manual, completion, "账号页面暂未就绪");
@@ -4853,14 +4932,39 @@ final class AutomationCoordinator {
                 + "if(!start)return 'missing';start.click();return 'started';})()";
         evaluateTask(accountIndex, view, script, encoded -> {
             String result = decodeString(encoded);
-            preferences.edit().putLong(PREF_TEMPLE_LAST + accountIndex,
-                    System.currentTimeMillis()).apply();
-            if ("started".equals(result)) {
-                finish(accountIndex, "temple", "ok", "已启动" + returnHangMap(accountIndex) + "手动挂机", manual);
-            } else if ("running".equals(result)) {
-                finish(accountIndex, "temple", "ok", returnHangMap(accountIndex) + "正在挂机", manual);
+            if ("started".equals(result) || "running".equals(result)) {
+                String targetMap = returnHangMap(accountIndex);
+                postTask(accountIndex, () -> verifyReturnHang(accountIndex, view, targetMap,
+                        manual, 0), 1_000L);
             } else {
-                finish(accountIndex, "temple", "error", "未找到“开始挂机”按钮", manual);
+                finish(accountIndex, "temple", "error", "返回挂机／未找到“开始挂机”按钮", manual);
+            }
+        });
+    }
+
+    private void verifyReturnHang(int accountIndex, WebView view, String targetMap,
+                                  boolean manual, int attempt) {
+        String script = "(function(){const target=" + JSONObject.quote(targetMap) + ";"
+                + "const select=Array.from(document.querySelectorAll('select')).find(s=>"
+                + "Array.from(s.options).some(o=>(o.textContent||'').includes(target)));"
+                + "if(!select)return 'map_control_missing';"
+                + "const selected=(select.options[select.selectedIndex]?.textContent||'');"
+                + "if(!selected.includes(target))return 'wrong_map';"
+                + "const stop=Array.from(document.querySelectorAll('button,[role=button],uni-button,view'))"
+                + ".some(e=>e.getClientRects().length>0&&(e.textContent||'').replace(/\\s+/g,'').includes('停止挂机'));"
+                + "return stop?'running':'start_unconfirmed';})()";
+        evaluateTask(accountIndex, view, script, encoded -> {
+            String observed = decodeString(encoded);
+            if ("running".equals(observed)) {
+                preferences.edit().putLong(PREF_TEMPLE_LAST + accountIndex,
+                        System.currentTimeMillis()).apply();
+                finish(accountIndex, "temple", "ok", targetMap + "正在挂机", manual);
+            } else if (attempt < 8) {
+                postTask(accountIndex, () -> verifyReturnHang(accountIndex, view, targetMap,
+                        manual, attempt + 1), 1_200L);
+            } else {
+                finish(accountIndex, "temple", "error",
+                        "返回挂机／" + targetMap + "启动未验证，末次状态：" + observed, manual);
             }
         });
     }
@@ -4981,6 +5085,11 @@ final class AutomationCoordinator {
         state.updatedAt = System.currentTimeMillis();
         state.awaitingTempleConfirmation = false;
         state.confirmationDeadlineAt = 0L;
+        if (BuildConfig.LOCAL_DEV_ENABLED) {
+            android.util.Log.i("PlayKeeperDev", "automation_finished accountIndex=" + accountIndex
+                    + " task=" + task + " status=" + status
+                    + ("error".equals(status) ? " automation_failure" : ""));
+        }
         if ("error".equals(status)) {
             host.captureAutomationFailure(accountIndex, task, message);
         } else if ("ok".equals(status)) {
@@ -5140,10 +5249,12 @@ final class AutomationCoordinator {
         int lastBattleCount = -1;
         long lastBattleCheckAt;
         boolean orientationRecoveryClicked;
-        boolean sellerCleanupReloaded;
+        boolean petEquipmentRecoveryReloaded;
         long inventoryAttemptAt;
         long relayRewardEpoch;
         String relayRewardKey = "";
+        String rewardRole = "";
+        String rewardAccount = "";
         boolean relayRewardAttempted;
         final CompletableTaskEvidence relayRewardEvidence = new CompletableTaskEvidence();
         int completedDungeonCount;

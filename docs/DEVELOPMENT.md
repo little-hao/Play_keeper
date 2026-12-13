@@ -6,6 +6,8 @@
 
 Play Keeper 是一个面向 Android 10 及以上系统的轻量 Android WebView 容器，用于长期保持 `sgplay.cc` 网页运行。
 
+基于v2.0.11的本地调试构建、离线领奖回放及Codex证据采集，见[本地Android调试指南](LOCAL_ANDROID_DEBUG_V2_0_11.md)。开发入口为`./tools/dev`，使用独立的`devLocal`包。
+
 当前目标：
 
 - 最多 4 个账号同时保留网页实例。

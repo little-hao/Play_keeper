@@ -69,7 +69,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final String START_URL = "http://sgplay.cc/home.html#/";
@@ -185,6 +191,14 @@ public final class MainActivity extends Activity {
     private int previewMaxWidth = PREVIEW_DEFAULT_WIDTH;
     private long previewIntervalMs = PREVIEW_MIN_INTERVAL_MS;
     private long previewSequence;
+    private long previewGeneration;
+    private boolean previewEncoding;
+    private final ExecutorService previewEncoder = Executors.newSingleThreadExecutor();
+    private final ArrayDeque<PreviewFrame> previewHistory = new ArrayDeque<>();
+    private final ArrayDeque<String> previewCommands = new ArrayDeque<>();
+
+    private record PreviewFrame(long sequence, Session session, int loadToken, String url,
+                                int width, int height, long capturedAt) {}
     private Runnable previewRunnable;
     private float brightnessBeforeBlack = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private long lastBackPressedAt;
@@ -196,6 +210,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (BuildConfig.LOCAL_DEV_ENABLED) WebView.setWebContentsDebuggingEnabled(true);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         configureWindowForEdgeToEdge();
 
@@ -707,7 +722,7 @@ public final class MainActivity extends Activity {
                         return buildTelemetry();
                     }
                 });
-        remoteConnectionManager.start(remoteConfigStore.load());
+        if (!BuildConfig.LOCAL_DEV_ENABLED) remoteConnectionManager.start(remoteConfigStore.load());
     }
 
     private void showTempleConfirmationDialog(int accountIndex, String message,
@@ -1002,6 +1017,12 @@ public final class MainActivity extends Activity {
             if (saveAll.getAsBoolean()) automationCoordinator.runDungeonNow(accountIndex);
         });
         form.addView(dungeonNow, automationActionParams());
+        if (BuildConfig.LOCAL_DEV_ENABLED) {
+            form.addView(makeButton("单独接受日常任务",
+                    view -> automationCoordinator.runDailyTasksNow(accountIndex)), automationActionParams());
+            form.addView(makeButton("单独领取任务奖励",
+                    view -> automationCoordinator.runCompletedTasksNow(accountIndex)), automationActionParams());
+        }
 
         Button autoCaptureNow = makeButton("保存并启动自动捕捉", view -> {
             if (saveAll.getAsBoolean()) automationCoordinator.runAutoCaptureNow(accountIndex);
@@ -1295,6 +1316,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showRemoteSettings() {
+        if (BuildConfig.LOCAL_DEV_ENABLED) {
+            showToast("本地调试构建不连接VPS，请使用电脑端tools/dev采集");
+            return;
+        }
         RemoteConfigStore.Config config = remoteConfigStore.load();
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1664,6 +1689,14 @@ public final class MainActivity extends Activity {
                     resultMessage = "已启动副本组合";
                     break;
                 }
+                case "resume_dungeon_finish": {
+                    int index = requiredAccountIndex(parameters);
+                    requireAutomationIdle(index);
+                    automationCoordinator.resumeDungeonFinish(index, parameters.optString("stage"));
+                    success = true;
+                    resultMessage = "已继续副本收尾";
+                    break;
+                }
                 case "run_daily_routine": {
                     int index = requiredAccountIndex(parameters);
                     requireAutomationIdle(index);
@@ -1900,11 +1933,14 @@ public final class MainActivity extends Activity {
                 case "run_equipment_buy":
                 case "run_seller_cleanup":
                 case "run_dungeon_sequence":
+                case "resume_dungeon_finish":
                 case "run_temple_guard":
                 case "run_auto_auction":
                 case "run_auction_buy":
                     automationCoordinator.armRelayRewards(requiredAccountIndex(parameters),
-                            parameters.optString("rewardRunId"), parameters.optInt("rewardLegIndex", -1));
+                            parameters.optString("rewardRunId"), parameters.optInt("rewardLegIndex", -1),
+                            parameters.optString("rewardRole", "run_seller_cleanup".equals(command)
+                                    ? "seller" : "buyer"), accountDisplayName(requiredAccountIndex(parameters)));
                     break;
                 default:
                     break;
@@ -1931,10 +1967,16 @@ public final class MainActivity extends Activity {
 
     private void startPreview(int accountIndex, int requestedMaxWidth, double requestedFps) {
         getOrCreateSession(accountIndex);
+        if (!previewEnabled || previewAccount != accountIndex) resetPreviewFrames();
+        int width = Math.max(360, Math.min(requestedMaxWidth, PREVIEW_MAX_WIDTH));
+        double fps = Math.max(0.1d, Math.min(requestedFps, 3d));
+        long interval = Math.max(PREVIEW_MIN_INTERVAL_MS, Math.round(1_000d / fps));
+        if (previewEnabled && previewAccount == accountIndex && previewMaxWidth == width
+                && previewIntervalMs == interval) return;
+        boolean subscriptionChanged = !previewEnabled || previewAccount != accountIndex;
         previewAccount = accountIndex;
-        previewMaxWidth = Math.max(360, Math.min(requestedMaxWidth, PREVIEW_MAX_WIDTH));
-        double fps = Math.max(0.1d, Math.min(requestedFps, 1d));
-        previewIntervalMs = Math.max(PREVIEW_MIN_INTERVAL_MS, Math.round(1_000d / fps));
+        previewMaxWidth = width;
+        previewIntervalMs = interval;
         previewEnabled = true;
         if (previewRunnable != null) {
             mainHandler.removeCallbacks(previewRunnable);
@@ -1950,12 +1992,13 @@ public final class MainActivity extends Activity {
             }
         };
         mainHandler.post(previewRunnable);
-        pushTelemetry();
+        if (subscriptionChanged) pushTelemetry();
     }
 
     private void stopPreview() {
         previewEnabled = false;
         previewAccount = -1;
+        resetPreviewFrames();
         if (previewRunnable != null) {
             mainHandler.removeCallbacks(previewRunnable);
             previewRunnable = null;
@@ -1963,8 +2006,26 @@ public final class MainActivity extends Activity {
         pushTelemetry();
     }
 
+    private void resetPreviewFrames() {
+        previewGeneration++;
+        previewHistory.clear();
+        previewCommands.clear();
+    }
+
+    private void previewAfterInput(int accountIndex, String commandId, long delayMs) {
+        if (!previewEnabled || previewAccount != accountIndex) return;
+        long generation = previewGeneration;
+        mainHandler.postDelayed(() -> {
+            if (generation != previewGeneration) return;
+            if (previewCommands.size() >= 16) previewCommands.removeFirst();
+            previewCommands.addLast(commandId);
+            capturePreviewFrame();
+        }, delayMs);
+    }
+
     private void capturePreviewFrame() {
-        if (!previewEnabled || previewAccount < 0 || previewAccount >= MAX_ACCOUNTS) {
+        if (!previewEnabled || previewEncoding || previewAccount < 0 || previewAccount >= MAX_ACCOUNTS
+                || !remoteConnectionManager.canSendPreview()) {
             return;
         }
         Session session = sessions[previewAccount];
@@ -1974,8 +2035,16 @@ public final class MainActivity extends Activity {
         WebView view = session.webView;
         int sourceWidth = view.getWidth();
         int sourceHeight = view.getHeight();
-        int targetWidth = Math.min(previewMaxWidth, sourceWidth);
+        int heightLimitedWidth = Math.max(1, (int) (3_200L * sourceWidth / sourceHeight));
+        int targetWidth = Math.min(heightLimitedWidth, Math.min(previewMaxWidth, sourceWidth));
         int targetHeight = Math.max(1, Math.round(sourceHeight * targetWidth / (float) sourceWidth));
+        long capturedAt = SystemClock.elapsedRealtime();
+        long generation = previewGeneration;
+        PreviewFrame metadata = new PreviewFrame(++previewSequence, session, session.loadToken,
+                view.getUrl(), sourceWidth, sourceHeight, capturedAt);
+        List<String> commands = new ArrayList<>(previewCommands);
+        String label = accountDisplayName(session.index);
+        boolean overlay = blackMode;
         Bitmap bitmap = null;
         try {
             bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.RGB_565);
@@ -1984,32 +2053,63 @@ public final class MainActivity extends Activity {
             canvas.scale(targetWidth / (float) sourceWidth, targetHeight / (float) sourceHeight);
             view.draw(canvas);
 
-            int initialQuality = targetWidth > 1_280 ? 72 : targetWidth > 720 ? 64 : 55;
-            byte[] encoded = compressPreview(bitmap, initialQuality);
-            if (encoded.length > PREVIEW_MAX_ENCODED_BYTES) {
-                encoded = compressPreview(bitmap, 42);
-            }
-            if (encoded.length > PREVIEW_MAX_ENCODED_BYTES) {
-                return;
-            }
-            long sequence = ++previewSequence;
-            JSONObject frame = new JSONObject();
-            frame.put("accountIndex", previewAccount);
-            frame.put("accountLabel", accountDisplayName(previewAccount));
-            frame.put("sequence", sequence);
-            frame.put("width", targetWidth);
-            frame.put("height", targetHeight);
-            frame.put("mime", "image/jpeg");
-            frame.put("blackOverlay", blackMode);
-            frame.put("imageBase64", Base64.encodeToString(encoded, Base64.NO_WRAP));
-            remoteConnectionManager.sendPreviewFrame(frame);
-        } catch (RuntimeException | JSONException ignored) {
+            Bitmap ownedBitmap = bitmap;
+            long drawMs = SystemClock.elapsedRealtime() - capturedAt;
+            previewEncoding = true;
+            previewEncoder.execute(() -> {
+                JSONObject encodedFrame = null;
+                try {
+                    long encodeStarted = SystemClock.elapsedRealtime();
+                    int quality = targetWidth > 1_280 ? 72 : targetWidth > 720 ? 64 : 55;
+                    byte[] jpeg = compressPreview(ownedBitmap, quality);
+                    if (jpeg.length > 512 * 1024) jpeg = compressPreview(ownedBitmap, 42);
+                    if (jpeg.length <= 512 * 1024) {
+                        encodedFrame = new JSONObject();
+                        encodedFrame.put("accountIndex", session.index);
+                        encodedFrame.put("accountLabel", label);
+                        encodedFrame.put("sequence", metadata.sequence());
+                        encodedFrame.put("width", targetWidth);
+                        encodedFrame.put("height", targetHeight);
+                        encodedFrame.put("mime", "image/jpeg");
+                        encodedFrame.put("blackOverlay", overlay);
+                        encodedFrame.put("imageBase64", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+                        encodedFrame.put("drawMs", drawMs);
+                        encodedFrame.put("encodeMs", SystemClock.elapsedRealtime() - encodeStarted);
+                        encodedFrame.put("afterCommands", new JSONArray(commands));
+                    }
+                } catch (RuntimeException | JSONException ignored) {
+                    encodedFrame = null;
+                } finally {
+                    ownedBitmap.recycle();
+                    JSONObject frame = encodedFrame;
+                    mainHandler.post(() -> {
+                        previewEncoding = false;
+                        if (frame == null || !previewEnabled || previewGeneration != generation
+                                || !isCurrentPreview(metadata)) return;
+                        if (!remoteConnectionManager.sendPreviewFrame(frame)) return;
+                        previewHistory.addLast(metadata);
+                        if (previewHistory.size() > 12) previewHistory.removeFirst();
+                        previewCommands.removeAll(commands);
+                        if (!previewCommands.isEmpty()) mainHandler.post(this::capturePreviewFrame);
+                    });
+                }
+            });
+            bitmap = null;
+        } catch (RuntimeException ignored) {
+            previewEncoding = false;
             // A failed frame must not interrupt the local挂机 session.
         } finally {
             if (bitmap != null) {
                 bitmap.recycle();
             }
         }
+    }
+
+    private boolean isCurrentPreview(PreviewFrame frame) {
+        Session session = sessions[frame.session().index];
+        return session == frame.session() && previewAccount == session.index
+                && session.loadToken == frame.loadToken() && Objects.equals(session.webView.getUrl(), frame.url())
+                && session.webView.getWidth() == frame.width() && session.webView.getHeight() == frame.height();
     }
 
     private void captureDiagnosticSnapshot(int accountIndex, String diagnosticId) {
@@ -2084,6 +2184,7 @@ public final class MainActivity extends Activity {
                 }
                 preferences.edit().putString(PREF_FAILURE_SCREENSHOT_PREFIX + accountIndex,
                         image.getName()).apply();
+                if (BuildConfig.LOCAL_DEV_ENABLED) android.util.Log.w("PlayKeeperDev", "evidence_ready " + image.getName());
                 pruneFailureSnapshots(directory, accountIndex);
                 pushTelemetry();
             } catch (RuntimeException | IOException ignored) {
@@ -2150,17 +2251,19 @@ public final class MainActivity extends Activity {
                     normalizedX, normalizedY);
             view.evaluateJavascript(script, encodedResult -> {
                 try {
+                    validatePreviewTap(accountIndex, normalizedX, normalizedY, frameSequence);
                     JSONObject interaction = decodeSelectInteraction(encodedResult);
                     if (interaction != null) {
                         interaction.put("accountIndex", accountIndex);
                         interaction.put("accountLabel", accountDisplayName(accountIndex));
                         remoteConnectionManager.sendSelectInteraction(interaction);
                         remoteConnectionManager.sendCommandResult(
-                                commandId, true, "选择项已发送到控制台");
+                                commandId, true, "选择项已发送到控制台", "awaiting_selection");
                     } else {
                         dispatchTap(view, normalizedX, normalizedY);
                         remoteConnectionManager.sendCommandResult(
                                 commandId, true, "远程点击已执行");
+                        previewAfterInput(accountIndex, commandId, 120L);
                     }
                 } catch (RuntimeException | JSONException error) {
                     remoteConnectionManager.sendCommandResult(
@@ -2179,13 +2282,16 @@ public final class MainActivity extends Activity {
         if (!previewEnabled || previewAccount != accountIndex) {
             throw new IllegalStateException("页面预览未开启或账号已变化");
         }
-        if (normalizedX < 0d || normalizedX > 1d || normalizedY < 0d || normalizedY > 1d) {
+        if (!Double.isFinite(normalizedX) || !Double.isFinite(normalizedY)
+                || normalizedX < 0d || normalizedX > 1d || normalizedY < 0d || normalizedY > 1d) {
             throw new IllegalArgumentException("点击坐标无效");
         }
-        if (frameSequence < 0L || frameSequence > previewSequence
-                || previewSequence - frameSequence > 5L) {
-            throw new IllegalArgumentException("预览画面已过期，请等待刷新");
+        long maxAge = Math.max(2_000L, previewIntervalMs + 1_500L);
+        for (PreviewFrame frame : previewHistory) {
+            if (frame.sequence() == frameSequence && isCurrentPreview(frame)
+                    && SystemClock.elapsedRealtime() - frame.capturedAt() <= maxAge) return;
         }
+        throw new IllegalArgumentException("预览画面或页面已变化，请等待刷新");
     }
 
     private void handlePreviewSwipe(String commandId, JSONObject parameters) {
@@ -2230,13 +2336,18 @@ public final class MainActivity extends Activity {
                 boolean modalBlocked = "\"modal-blocked\"".equals(encoded);
                 try {
                     if (!domScrolled && !modalBlocked) {
-                        dispatchSwipe(session.webView, x1, y1, x2, y2, durationMs);
+                        validatePreviewTap(accountIndex, x1, y1, frameSequence);
+                        dispatchSwipe(session.webView, x1, y1, x2, y2, durationMs, completed -> {
+                            remoteConnectionManager.sendCommandResult(commandId, completed,
+                                    completed ? "远程触摸滑动已执行" : "滑动过程中页面已退出");
+                            if (completed) previewAfterInput(accountIndex, commandId, 120L);
+                        });
+                    } else {
+                        remoteConnectionManager.sendCommandResult(commandId, true,
+                                domScrolled ? "已验证页面滚动位置变化" : "弹窗已到滚动边界",
+                                domScrolled ? "verified" : "no_change");
+                        if (domScrolled) previewAfterInput(accountIndex, commandId, 120L);
                     }
-                    remoteConnectionManager.sendCommandResult(commandId, true,
-                            domScrolled ? "远程页面已滚动"
-                                    : modalBlocked ? "弹窗已到滚动边界" : "远程触摸滑动已执行");
-                    mainHandler.postDelayed(this::capturePreviewFrame,
-                            domScrolled ? 180L : durationMs + 180L);
                 } catch (RuntimeException error) {
                     remoteConnectionManager.sendCommandResult(commandId, false,
                             error.getMessage() == null ? "滑动处理失败" : error.getMessage());
@@ -2286,7 +2397,8 @@ public final class MainActivity extends Activity {
     }
 
     private void dispatchSwipe(WebView view, double x1, double y1,
-                               double x2, double y2, int durationMs) {
+                               double x2, double y2, int durationMs,
+                               java.util.function.Consumer<Boolean> onComplete) {
         if (view.getWidth() <= 0 || view.getHeight() <= 0) {
             throw new IllegalStateException("网页尚未完成布局");
         }
@@ -2301,6 +2413,7 @@ public final class MainActivity extends Activity {
         view.dispatchTouchEvent(down);
         down.recycle();
         int steps = Math.max(4, Math.min(24, durationMs / 25));
+        boolean[] gestureFailed = {false};
         for (int step = 1; step <= steps; step++) {
             final int currentStep = step;
             mainHandler.postDelayed(() -> {
@@ -2312,10 +2425,14 @@ public final class MainActivity extends Activity {
                 MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(),
                         action, x, y, 0);
                 try {
-                    view.dispatchTouchEvent(event);
+                    if (!view.isAttachedToWindow()) gestureFailed[0] = true;
+                    if (!gestureFailed[0]) view.dispatchTouchEvent(event);
+                } catch (RuntimeException error) {
+                    gestureFailed[0] = true;
                 } finally {
                     event.recycle();
                 }
+                if (currentStep == steps) onComplete.accept(!gestureFailed[0]);
             }, (long) durationMs * step / steps);
         }
     }
@@ -2336,13 +2453,14 @@ public final class MainActivity extends Activity {
                     + ".find(v=>v.dataset.pkRemoteToken===t);"
                     + "if(!s||i<0||i>=s.options.length||s.options[i].disabled)return false;"
                     + "s.selectedIndex=i;s.dispatchEvent(new Event('input',{bubbles:true}));"
-                    + "s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()";
+                    + "s.dispatchEvent(new Event('change',{bubbles:true}));return s.selectedIndex===i;})()";
             session.webView.evaluateJavascript(script, result -> {
                 boolean updated = "true".equals(result);
                 remoteConnectionManager.sendCommandResult(commandId, updated,
-                        updated ? "选择项已更新" : "选择项已失效，请重新点击");
+                        updated ? "已验证选择项更新" : "选择项已失效，请重新点击",
+                        updated ? "verified" : "failed");
                 if (updated && previewEnabled) {
-                    mainHandler.postDelayed(this::capturePreviewFrame, 250L);
+                    previewAfterInput(accountIndex, commandId, 120L);
                 }
                 pushTelemetry();
             });
@@ -3106,6 +3224,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         activityDestroyed = true;
         stopPreview();
+        previewEncoder.shutdown();
         if (batteryMonitor != null) {
             batteryMonitor.stop();
         }

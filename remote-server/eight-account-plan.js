@@ -87,7 +87,7 @@ export class EightAccountPlan {
   #idleState() {
     return { status: "idle", runId: "", startedAt: 0, updatedAt: this.now(),
       phaseStartedAt: 0, legIndex: -1, phase: "idle", mode: "daily", resumePhase: "",
-      buyerStarted: false, buyerWorkflowCompleted: false,
+      buyerStarted: false, buyerWorkflowCompleted: false, buyerFinishStage: "",
       sellerReleased: false, sellerCleaned: false, mainBuySeen: false,
       mainBuyTimedOut: false,
       sellerCleanupDueAt: 0, equipmentHolderLabel: "hao", mainAccountLabel: "hao",
@@ -103,7 +103,7 @@ export class EightAccountPlan {
       dungeonItems: ["绘画小屋", "伊苏王的神墓", "火龙王的宫殿", "史芬克斯密穴"],
       reportEmail: "", ownerUsername: "", error: "", errorAccount: "",
       interventionDeadlineAt: 0, emailStatus: "pending", inventoryByAccount: {},
-      history: [], warnings: [] };
+      history: [], warnings: [], legRecords: [], recordIndex: -1 };
   }
 
   snapshot() { return JSON.parse(JSON.stringify(this.state)); }
@@ -121,7 +121,7 @@ export class EightAccountPlan {
       skippedDungeonAccounts: Array.isArray(savedState.skippedDungeonAccounts)
         ? [...savedState.skippedDungeonAccounts] : [],
       items: Array.isArray(savedState.items) && savedState.items.length >= 1
-        && savedState.items.length <= 10
+        && savedState.items.length <= 12
         ? [...savedState.items] : [...EQUIPMENT_ITEMS],
       resourceItems: Array.isArray(savedState.resourceItems)
         ? [...savedState.resourceItems] : [...RESOURCE_ITEMS],
@@ -347,11 +347,16 @@ export class EightAccountPlan {
       // target set reached the buyer.  During a network outage the phase can already
       // be buyer_running while pieces are still split between both accounts.
       && this.state.equipmentHolderLabel === confirmedHolderLabel;
-    this.#refreshRouteBindings(liveRoute);
+    if (resumeBuyerInPlace) {
+      const liveBuyer = liveRoute.find(entry => entry.accountLabel === confirmedHolderLabel);
+      this.#recordBuyerFinishStage(interruptedLeg.buyer, liveBuyer?.automation);
+    }
+    this.#refreshRouteBindings(liveRoute, resumeBuyerInPlace);
     if (this.state.mode === "daily") {
       if (!confirmedHolderLabel) throw new Error("请先人工确认目标套装所在账号");
       const holderIndex = liveRoute.findIndex((entry, index) =>
-        index < liveRoute.length - 1 && entry.accountLabel === confirmedHolderLabel);
+        (resumeBuyerInPlace || index < liveRoute.length - 1)
+        && entry.accountLabel === confirmedHolderLabel);
       if (holderIndex < 0) throw new Error(`确认的套装账号 ${confirmedHolderLabel} 不在当前路线中`);
       this.state.equipmentHolderLabel = confirmedHolderLabel;
       if (!resumeBuyerInPlace) {
@@ -484,6 +489,7 @@ export class EightAccountPlan {
   }
 
   onTelemetry(deviceId, telemetry) {
+    this.#observeLegs(deviceId, telemetry);
     if (this.state.status !== "running") return this.snapshot();
     this.onDeviceOnline(deviceId);
     const signature = this.#progressSignature(deviceId, telemetry);
@@ -519,6 +525,9 @@ export class EightAccountPlan {
           && seller?.task === "equipment_sell" && seller.status === "error") {
         return this.#handleAccountFailure(leg.seller,
           `${leg.seller.accountLabel} 上架失败：${seller.lastMessage || "未知错误"}`);
+      }
+      if (buyer && this.state.equipmentHolderLabel === leg.buyer.accountLabel) {
+        this.#recordBuyerFinishStage(leg.buyer, buyer);
       }
       if (buyer?.status === "error") {
         return this.#handleAccountFailure(leg.buyer,
@@ -614,6 +623,79 @@ export class EightAccountPlan {
     return this.snapshot();
   }
 
+  #recordBuyerFinishStage(buyer, automation) {
+    if (!this.#freshValue(buyer, automation, "dungeonLastRunAt")) return;
+    const dungeonAt = Number(automation.dungeonLastRunAt);
+    const equipped = this.#freshValue(buyer, automation, "finalEquipLastRunAt")
+      && Number(automation.finalEquipLastRunAt) >= dungeonAt;
+    const inventoried = equipped && automation.inventoryStatus === "ok"
+      && this.#freshValue(buyer, automation, "inventoryLastRunAt")
+      && Number(automation.inventoryLastRunAt) >= Number(automation.finalEquipLastRunAt);
+    this.state.buyerFinishStage = inventoried ? "return" : equipped ? "inventory" : "equip";
+  }
+
+  #record() {
+    return this.state.legRecords.find(record => record.legIndex === this.state.recordIndex);
+  }
+
+  #observeLegs(deviceId, telemetry) {
+    const now = this.now();
+    for (const record of this.state.legRecords) {
+      for (const role of ["seller", "buyer"]) {
+        const account = record[role];
+        if (account.deviceId !== deviceId) continue;
+        const entry = telemetry?.accounts?.find(item => item.index === account.accountIndex);
+        if (!entry?.automation || (entry.label && entry.label !== account.accountLabel)) continue;
+        const data = entry.automation;
+        const reward = data.relayReturnRewards;
+        if (record.enabled && reward?.runId === record.runId && reward.legIndex === record.legIndex
+            && (!reward.role || reward.role === role) && (!reward.account || reward.account === account.accountLabel)
+            && ["claimed", "none", "nothing_to_claim", "failed"].includes(reward.outcome)) {
+          const outcome = reward.outcome === "nothing_to_claim" ? "none" : reward.outcome;
+          account.reward ??= { outcome,
+            count: outcome === "claimed" && Number.isSafeInteger(reward.completed) && reward.completed > 0
+              ? reward.completed : undefined,
+            step: outcome === "failed" ? String(reward.step || "扫描").slice(0, 40) : undefined };
+        }
+        const active = record === this.#record() && record.endedAt == null
+          && ["running", "intervention", "cancelled"].includes(this.state.status);
+        const returned = data.task === "temple" && data.status === "ok"
+          && (!data.returnHangMap || data.returnHangMap === account.map);
+        if (role === "seller") {
+          if (active && data.task === "equipment_sell" && data.status === "running"
+              && Number(data.equipmentListedInBatch) > 0) record.listedAt ??= now;
+          if (record.verifiedAt == null && Number(data.finalEquipLastRunAt) > 0) {
+            account.automation.finalEquipLastRunAt = Math.max(Number(data.finalEquipLastRunAt),
+              Number(account.automation.finalEquipLastRunAt) || 0);
+          }
+          if (record.verifiedAt != null && returned && this.#freshValue(account, data, "finalEquipLastRunAt")
+              && !this.state.legRecords.some(other => other.legIndex > record.legIndex
+                && [other.seller, other.buyer].some(target => target.accountLabel === account.accountLabel))) {
+            record.sellerReturnedAt ??= now;
+          }
+        } else if (active && this.state.buyerStarted && !data.equipmentVerificationToken
+            && this.#freshValue(account, data, "equipmentTransferLastRunAt")) {
+          if (record.verifiedAt == null) {
+            record.verifiedAt = now;
+            for (const step of this.state.stepLedger) {
+              if (step.legIndex === this.state.legIndex && step.status === "dispatched"
+                  && ["run_equipment_sell", "run_equipment_buy", "configure_equipment_transfer"].includes(step.command)) {
+                step.status = "verified";
+                step.updatedAt = now;
+              }
+            }
+          }
+          if (this.#freshValue(account, data, "dungeonLastRunAt")
+              && data.dungeonLastRunAt >= data.equipmentTransferLastRunAt) record.dungeonAt ??= now;
+          if (record.dungeonAt != null && returned && this.#buyerWorkflowComplete(data)) {
+            record.buyerReturnedAt ??= now;
+            record.buyerFinalEquipAt ??= data.finalEquipLastRunAt;
+          }
+        }
+      }
+    }
+  }
+
   #buyerWorkflowComplete(automation) {
     const buyer = this.#currentLeg()?.buyer;
     return !automation.equipmentVerificationToken
@@ -662,6 +744,8 @@ export class EightAccountPlan {
   }
 
   #handleAccountFailure(account, message, { sellerCleanup = false } = {}) {
+    const record = this.#record();
+    if (record) record.warning = message;
     if (account.accountLabel === this.state.equipmentHolderLabel) {
       return this.#intervene(`${message}；厄菲斯神套装可能在该账号，请人工确认`,
         account.accountLabel);
@@ -718,17 +802,32 @@ export class EightAccountPlan {
         accountIndex: leg.seller.accountIndex, map: this.#returnMapFor(leg.seller) });
       this.#command(leg.seller, "run_seller_cleanup", { accountIndex: leg.seller.accountIndex });
     }
-    this.#command(leg.buyer, "run_dungeon_sequence", { accountIndex: leg.buyer.accountIndex });
+    const stage = this.state.buyerFinishStage;
+    if (stage) {
+      this.#command(leg.buyer, "configure_return_hang", {
+        accountIndex: leg.buyer.accountIndex, map: this.#returnMapFor(leg.buyer) });
+      this.#command(leg.buyer, "resume_dungeon_finish", {
+        accountIndex: leg.buyer.accountIndex, stage });
+    } else {
+      this.#command(leg.buyer, "run_dungeon_sequence", { accountIndex: leg.buyer.accountIndex });
+    }
   }
 
-  #refreshRouteBindings(liveRoute) {
+  #refreshRouteBindings(liveRoute, preserveAutomationBaseline) {
     this.#validateRoute(liveRoute);
     const byLabel = new Map(liveRoute.map((entry) => [entry.accountLabel, entry]));
+    const record = this.#record();
+    if (record && record.endedAt == null) {
+      for (const account of [record.seller, record.buyer]) {
+        const live = byLabel.get(account.accountLabel);
+        if (live) Object.assign(account, { deviceId: live.deviceId, accountIndex: live.accountIndex });
+      }
+    }
     this.state.route = this.state.route.map((entry) => {
       const live = byLabel.get(entry.accountLabel);
       if (!live) throw new Error(`账号 ${entry.accountLabel} 当前不在线`);
       return { ...entry, deviceId: live.deviceId, accountIndex: live.accountIndex,
-        online: true, automation: { ...(live.automation || {}) } };
+        online: true, automation: { ...((preserveAutomationBaseline ? entry.automation : live.automation) || {}) } };
     });
     this.state.fullRoute = liveRoute.map((entry) => ({ ...entry }));
   }
@@ -823,7 +922,9 @@ export class EightAccountPlan {
 
   #completeLeg() {
     const leg = this.#currentLeg();
-    this.state.history.push({ legIndex: this.state.legIndex, seller: leg.seller.accountLabel,
+    const record = this.#record();
+    if (record) record.endedAt ??= this.now();
+    this.state.history.push({ legIndex: record?.legIndex ?? this.state.legIndex, seller: leg.seller.accountLabel,
       buyer: leg.buyer.accountLabel, completedAt: this.now(),
       result: this.state.mainBuyTimedOut ? "success_purchase_skipped" : "success" });
     if (this.state.legIndex >= this.state.route.length - 2) {
@@ -864,7 +965,24 @@ export class EightAccountPlan {
   #startCurrentLeg({ recoverPartialTransfer = false } = {}) {
     const leg = this.#currentLeg();
     if (!leg) return this.#intervene("计划交接序号无效", "系统");
+    const prior = this.#record();
+    const binding = ({ deviceId, accountIndex, accountLabel, automation = {} }) => ({
+      deviceId, accountIndex, accountLabel, map: this.#returnMapFor({ accountLabel }),
+      automation: { equipmentTransferLastRunAt: automation.equipmentTransferLastRunAt,
+        dungeonLastRunAt: automation.dungeonLastRunAt, finalEquipLastRunAt: automation.finalEquipLastRunAt }
+    });
+    if (!prior || prior.endedAt != null || prior.seller.accountLabel !== leg.seller.accountLabel
+        || prior.buyer.accountLabel !== leg.buyer.accountLabel) {
+      this.state.recordIndex = Math.max(this.state.recordIndex + 1, this.state.legIndex);
+      this.state.legRecords.push({ runId: this.state.runId, legIndex: this.state.recordIndex,
+        seller: binding(leg.seller), buyer: binding(leg.buyer), enabled: this.state.claimBeforeReturn,
+        startedAt: this.now() });
+      if (prior?.buyer.accountLabel === leg.seller.accountLabel && prior.buyerFinalEquipAt) {
+        this.#record().seller.automation.finalEquipLastRunAt = prior.buyerFinalEquipAt;
+      }
+    }
     this.state.sellerReleased = false;
+    this.state.buyerFinishStage = "";
     this.state.buyerWorkflowCompleted = false;
     this.state.sellerCleanupDueAt = 0;
     this.state.phaseStartedAt = this.now();
@@ -898,10 +1016,12 @@ export class EightAccountPlan {
   }
 
   #command(account, command, parameters) {
+    const record = this.#record();
     if (this.state.claimBeforeReturn && ["run_equipment_buy", "run_seller_cleanup",
-      "run_dungeon_sequence", "run_temple_guard", "run_auto_auction", "run_auction_buy"].includes(command)) {
+      "run_dungeon_sequence", "resume_dungeon_finish", "run_temple_guard", "run_auto_auction", "run_auction_buy"].includes(command)) {
       parameters = { ...parameters, claimBeforeReturn: true, rewardRunId: this.state.runId,
-        rewardLegIndex: this.state.legIndex };
+        rewardLegIndex: record?.legIndex ?? this.state.legIndex,
+        rewardRole: command === "run_seller_cleanup" ? "seller" : "buyer" };
     }
     const stepId = `${this.state.runId}:${this.state.legIndex}:${++this.state.stepSequence}`;
     const step = { stepId, deviceId: account.deviceId, accountLabel: account.accountLabel,
@@ -916,6 +1036,7 @@ export class EightAccountPlan {
     this.emitAction({ deviceId: account.deviceId, accountLabel: account.accountLabel,
       command, parameters, runId: this.state.runId, legIndex: this.state.legIndex,
       phase: this.state.phase, stepId });
+    if (record && command === "run_equipment_sell") record.sellCommandAt ??= this.now();
   }
 
   #returnMapFor(account) {
@@ -944,6 +1065,8 @@ export class EightAccountPlan {
         && action.accountLabel === leg?.seller?.accountLabel
         && this.state.equipmentHolderLabel === leg?.buyer?.accountLabel;
       if (postTransferCleanup) {
+        const record = this.#record();
+        if (record) record.warning = "卖方收尾命令失败";
         this.state.warnings.push({ account: action.accountLabel, createdAt: this.now(),
           result: "seller_cleanup_warning",
           message: `${action.command} 未完成：${String(message || "APP拒绝命令").slice(0, 120)}` });

@@ -4,6 +4,7 @@ import android.content.Context;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONException;
 import org.json.JSONArray;
@@ -44,6 +45,18 @@ final class RemoteConnectionManager {
     private final Listener listener;
     private final ExecutionLedgerStore executionLedger;
     private final Map<String, String> stepByCommandId = new ConcurrentHashMap<>();
+    private final Map<String, CommandTiming> interactiveTimings = new ConcurrentHashMap<>();
+    private static final long PREVIEW_QUEUE_LIMIT = 128 * 1024;
+
+    private static final class CommandTiming {
+        final long receivedAt = SystemClock.elapsedRealtime();
+        final long frameSequence;
+        long startedAt;
+
+        CommandTiming(long frameSequence) {
+            this.frameSequence = frameSequence;
+        }
+    }
     private final String connectionSessionId = UUID.randomUUID().toString();
     private long telemetrySequence;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -109,9 +122,13 @@ final class RemoteConnectionManager {
     }
 
     void sendCommandResult(String commandId, boolean success, String message) {
+        sendCommandResult(commandId, success, message, success ? "executed" : "failed");
+    }
+
+    void sendCommandResult(String commandId, boolean success, String message, String outcome) {
         String stepId = stepByCommandId.remove(commandId);
         if (stepId != null) executionLedger.finish(stepId, success, message);
-        sendCommandResultEnvelope(commandId, stepId, success, message, false);
+        sendCommandResultEnvelope(commandId, stepId, success, message, false, outcome);
     }
 
     JSONArray executionLedgerTelemetry() {
@@ -120,6 +137,12 @@ final class RemoteConnectionManager {
 
     private void sendCommandResultEnvelope(String commandId, String stepId, boolean success,
                                            String message, boolean replayed) {
+        sendCommandResultEnvelope(commandId, stepId, success, message, replayed, null);
+    }
+
+    private void sendCommandResultEnvelope(String commandId, String stepId, boolean success,
+                                           String message, boolean replayed, String outcome) {
+        CommandTiming timing = interactiveTimings.remove(commandId);
         if (!authenticated || webSocket == null) return;
         try {
             JSONObject result = new JSONObject();
@@ -131,26 +154,48 @@ final class RemoteConnectionManager {
             result.put("message", message);
             result.put("replayed", replayed);
             result.put("timestamp", System.currentTimeMillis());
+            if (timing != null && timing.startedAt > 0L && outcome != null) {
+                result.put("outcome", outcome);
+                result.put("deviceQueueMs", timing.startedAt - timing.receivedAt);
+                result.put("deviceExecutionMs", SystemClock.elapsedRealtime() - timing.startedAt);
+                if (timing.frameSequence >= 0L) result.put("frameSequence", timing.frameSequence);
+            }
             webSocket.send(result.toString());
         } catch (JSONException ignored) {
             // Command acknowledgement contains only known primitive values.
         }
     }
 
-    void sendPreviewFrame(JSONObject frame) {
-        if (!authenticated || webSocket == null) {
-            return;
-        }
+    boolean canSendPreview() {
+        WebSocket socket = webSocket;
+        return authenticated && socket != null && socket.queueSize() < PREVIEW_QUEUE_LIMIT;
+    }
+
+    boolean sendPreviewFrame(JSONObject frame) {
+        if (!canSendPreview()) return false;
+        WebSocket socket = webSocket;
+        if (socket == null) return false;
         try {
             JSONObject envelope = new JSONObject();
             envelope.put("type", "preview.frame");
             envelope.put("deviceId", config.deviceId);
             envelope.put("timestamp", System.currentTimeMillis());
             envelope.put("payload", frame);
-            webSocket.send(envelope.toString());
+            return socket.send(envelope.toString());
         } catch (JSONException ignored) {
-            // Preview is best effort. The next scheduled frame can recover.
+            return false;
         }
+    }
+
+    private void sendCommandReceived(String commandId) {
+        WebSocket socket = webSocket;
+        if (!authenticated || socket == null) return;
+        try {
+            JSONObject receipt = new JSONObject();
+            receipt.put("type", "command.received");
+            receipt.put("commandId", commandId);
+            socket.send(receipt.toString());
+        } catch (JSONException ignored) { }
     }
 
     void sendDiagnosticSnapshot(JSONObject frame) {
@@ -206,6 +251,7 @@ final class RemoteConnectionManager {
         authenticated = false;
         generation++;
         mainHandler.removeCallbacksAndMessages(null);
+        interactiveTimings.clear();
         if (webSocket != null) {
             webSocket.close(1000, "client stopped");
             webSocket = null;
@@ -341,11 +387,21 @@ final class RemoteConnectionManager {
                 return;
             }
             int accountIndex = parameters.optInt("accountIndex", -1);
+            boolean interactive = "pointer_tap".equals(command) || "pointer_swipe".equals(command)
+                    || "select_option".equals(command);
+            CommandTiming timing = interactive ? new CommandTiming(parameters.optLong("frameSequence", -1L)) : null;
+            if (timing != null) {
+                interactiveTimings.put(commandId, timing);
+                sendCommandReceived(commandId);
+                mainHandler.postDelayed(() -> interactiveTimings.remove(commandId, timing), 30_000L);
+            }
             executionLedger.markRunning(stepId, command, accountIndex);
             stepByCommandId.put(commandId, stepId);
             JSONObject safeParameters = parameters;
-            mainHandler.post(() -> listener.onRemoteCommand(
-                    commandId, stepId, command, safeParameters));
+            mainHandler.post(() -> {
+                if (timing != null) timing.startedAt = SystemClock.elapsedRealtime();
+                listener.onRemoteCommand(commandId, stepId, command, safeParameters);
+            });
         }
     }
 }
