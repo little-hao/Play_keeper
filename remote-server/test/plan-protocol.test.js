@@ -103,7 +103,7 @@ test("relay starts the cross-device first leg and starts buyer after exchange li
   device2.send(JSON.stringify({
     type: "telemetry.update", payload: { accounts: [{
       index: 0, label: "hao", automation: {
-        task: "equipment_sell", status: "running", equipmentListedInBatch: 5
+        task: "equipment_sell", status: "running", updatedAt: Date.now(), equipmentListedInBatch: 5
       }
     }] }
   }));

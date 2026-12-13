@@ -21,14 +21,14 @@ function route() {
 }
 
 function telemetry(accountIndex, automation) {
-  return { accounts: [{ index: accountIndex, automation }] };
+  return { accounts: [{ index: accountIndex, automation: { updatedAt: 10_000, ...automation } }] };
 }
 
 test("leg evidence survives restart, duplicates and parallel cleanup", () => {
   let clock = 1000;
   const create = () => new EightAccountPlan({ emitAction() {}, now: () => clock });
   const plan = create();
-  const { runId } = plan.start([route()[0], route()[6], route().at(-1)], { claimBeforeReturn: true });
+  const { runId } = plan.start([route()[0], route()[6], route().at(-1)], { resourceAuctionEnabled: true, claimBeforeReturn: true });
   const listed = { task: "equipment_sell", status: "running", equipmentListedInBatch: 5 };
   assert.equal(plan.snapshot().legRecords[0].listedAt, undefined);
   clock = 2000;
@@ -61,7 +61,7 @@ test("leg evidence survives restart, duplicates and parallel cleanup", () => {
   assert.equal(record.seller.reward.outcome, "failed");
   for (const enabled of [false, true]) {
     const next = create();
-    const started = next.start(route(), { claimBeforeReturn: enabled });
+    const started = next.start(route(), { resourceAuctionEnabled: true, claimBeforeReturn: enabled });
     assert.equal(started.legRecords[0].buyer.reward, undefined);
     next.onTelemetry(d1, telemetry(0, { relayReturnRewards: {
       runId: started.runId, legIndex: 0, role: "buyer", outcome: "none" } }));
@@ -95,7 +95,7 @@ test("accepts a user-selected closed equipment route and custom twelve-piece set
   const loverSet = ["柔情方巾·改", "轻罗流萤衫·改", "逢羡履·改", "君我剑·改", "佳人之恋·改",
     "三生戒·改", "比翼·改", "相望镯·改", "尾生之泪·改", "龙神印记·庆", "情人卡·甲", "情人卡·乙"];
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => 1_000 });
-  const snapshot = plan.start(customRoute, { items: loverSet });
+  const snapshot = plan.start(customRoute, { resourceAuctionEnabled: true, items: loverSet });
   assert.deepEqual(snapshot.route.map((entry) => entry.accountLabel),
     ["hao", "hao1", "hao2", "hao4", "hao"]);
   assert.deepEqual(actions[0].parameters.items, loverSet);
@@ -105,7 +105,7 @@ test("uses separate equipment and resource prices with per-account return maps",
   const actions = [];
   const shortRoute = [route()[0], route()[7], route().at(-1)];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
-  const snapshot = plan.start(shortRoute, { equipmentPrice: 123, resourcePrice: 456,
+  const snapshot = plan.start(shortRoute, { resourceAuctionEnabled: true, equipmentPrice: 123, resourcePrice: 456,
     returnMap: "圣兽云殿", returnMaps: { hao: "圣兽云殿", hao7: "绘画小屋" } });
 
   assert.equal(snapshot.price, 123);
@@ -125,7 +125,7 @@ test("relays the 12-piece Glory and Black/White preset through all eight legs ba
   const actions = [];
   let clock = 1_000;
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => clock });
-  const started = plan.start(route(), { items, claimBeforeReturn: true });
+  const started = plan.start(route(), { resourceAuctionEnabled: true, items, claimBeforeReturn: true });
   assert.equal(actions[0].command, "configure_equipment_transfer");
   assert.deepEqual(actions[0].parameters.items, items);
 
@@ -195,7 +195,7 @@ test("continues a custom relay after buyer dungeon even without a fresh seller c
   const actions = [];
   const customRoute = [route()[0], route()[3], route()[4], route()[7], route().at(-1)];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
-  plan.start(customRoute);
+  plan.start(customRoute, { resourceAuctionEnabled: true });
 
   const seller = customRoute[0];
   const buyer = customRoute[1];
@@ -228,7 +228,7 @@ test("a failed old-seller cleanup is a warning after the equipment reached the b
   const actions = [];
   const customRoute = [route()[0], route()[3], route()[4], route()[7], route().at(-1)];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
-  plan.start(customRoute);
+  plan.start(customRoute, { resourceAuctionEnabled: true });
   const seller = customRoute[0];
   const buyer = customRoute[1];
   plan.onTelemetry(seller.deviceId, telemetry(seller.accountIndex, {
@@ -253,7 +253,10 @@ test("a failed old-seller cleanup is a warning after the equipment reached the b
 test("skips an abnormal buyer when the equipment is still on the seller", () => {
   const actions = [];
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => 10_000 });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
+  plan.onTelemetry(d2, telemetry(0, {
+    task: "equipment_sell", status: "running", equipmentListedInBatch: 5
+  }));
   plan.onTelemetry(d1, telemetry(0, {
     task: "equipment_buy", status: "error", lastMessage: "购买页面异常"
   }));
@@ -268,7 +271,10 @@ test("skips an abnormal buyer when the equipment is still on the seller", () => 
 test("waits indefinitely for manual intervention when the equipment is on the abnormal account", () => {
   let clock = 10_000;
   const plan = new EightAccountPlan({ now: () => clock });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
+  plan.onTelemetry(d2, telemetry(0, {
+    task: "equipment_sell", status: "running", equipmentListedInBatch: 5
+  }));
   plan.onTelemetry(d1, telemetry(0, {
     task: "equipment_buy", status: "running", equipmentTransferLastRunAt: 20_000
   }));
@@ -282,14 +288,14 @@ test("waits indefinitely for manual intervention when the equipment is on the ab
   clock += 24 * 60 * 60 * 1_000;
   plan.tick();
   assert.equal(plan.snapshot().status, "intervention");
-  assert.match(plan.snapshot().error, /厄菲斯神套装可能在该账号/);
+  assert.match(plan.snapshot().error, /本轮目标装备可能仍在「hao1」/);
 });
 
 test("restores an interrupted run and resumes from the account holding the equipment", () => {
   const actions = [];
   let clock = 10_000;
   const first = new EightAccountPlan({ now: () => clock });
-  const started = first.start(route(), { claimBeforeReturn: true });
+  const started = first.start(route(), { resourceAuctionEnabled: true, claimBeforeReturn: true });
   first.onTelemetry(d2, telemetry(0, {
     task: "equipment_sell", status: "running", equipmentListedInBatch: 5
   }));
@@ -319,7 +325,7 @@ test("restores an interrupted run and resumes from the account holding the equip
 
 test("requires manual confirmation of the equipment holder before resuming", () => {
   const plan = new EightAccountPlan({ now: () => 10_000 });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.cancel("人工中断");
   assert.throws(() => plan.resume(route()), /人工确认目标套装所在账号/);
 });
@@ -327,7 +333,7 @@ test("requires manual confirmation of the equipment holder before resuming", () 
 test("restarts the remaining relay route from a manually selected equipment holder", () => {
   const actions = [];
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => 10_000 });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.cancel("人工中断");
   actions.length = 0;
 
@@ -354,7 +360,7 @@ test("partial transfer recovery links same-device seller and buyer", () => {
     accountIndex: index === 1 ? 1 : entry.accountIndex }));
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action),
     now: () => 10_000 });
-  plan.start(liveRoute);
+  plan.start(liveRoute, { resourceAuctionEnabled: true });
   plan.cancel("网络中断");
   actions.length = 0;
 
@@ -374,7 +380,7 @@ test("buyer-running interruption restarts both sides when the holder is still th
     accountIndex: index === 1 ? 1 : entry.accountIndex }));
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action),
     now: () => 10_000 });
-  plan.start(liveRoute);
+  plan.start(liveRoute, { resourceAuctionEnabled: true });
   const seller = liveRoute[0];
   plan.onTelemetry(seller.deviceId, telemetry(seller.accountIndex, {
     task: "equipment_sell", status: "running", equipmentListedInBatch: 5
@@ -397,7 +403,7 @@ test("moves to intervention when the APP rejects a plan command", () => {
   const actions = [];
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action),
     now: () => 10_000 });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   const runSeller = actions.find((action) => action.command === "run_equipment_sell");
   plan.onCommandResult(runSeller, false, "账号仍在执行上一阶段");
   assert.equal(plan.snapshot().status, "intervention");
@@ -408,7 +414,7 @@ test("moves to intervention when the APP rejects a plan command", () => {
 test("repeated manual resume survives restart and completes the remaining full route", () => {
   const actions = [];
   const initial = new EightAccountPlan({ now: () => 1000 });
-  initial.start(route());
+  initial.start(route(), { resourceAuctionEnabled: true });
   initial.cancel();
   initial.resume(route(), "hao3");
   initial.cancel();
@@ -443,7 +449,7 @@ test("repeated manual resume survives restart and completes the remaining full r
 test("pending manual equipment verification cannot release the daily plan seller", () => {
   const actions = [];
   const plan = new EightAccountPlan({ now: () => 1000, emitAction: a => actions.push(a) });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.onTelemetry(d1, telemetry(0, { equipmentVerificationToken: "pending",
     equipmentTransferLastRunAt: 2000, status: "awaiting_confirmation" }));
   assert.equal(plan.snapshot().sellerReleased, false);
@@ -452,7 +458,7 @@ test("pending manual equipment verification cannot release the daily plan seller
 
 test("restores a running saved state into idempotent reconnect reconciliation", () => {
   const first = new EightAccountPlan({ now: () => 10_000 });
-  first.start(route());
+  first.start(route(), { resourceAuctionEnabled: true });
   const restored = new EightAccountPlan({ now: () => 20_000 });
   restored.restore(first.snapshot());
   assert.equal(restored.snapshot().status, "running");
@@ -465,7 +471,7 @@ test("restores a running saved state into idempotent reconnect reconciliation", 
 test("assigns unique step IDs and records command acknowledgements", () => {
   const actions = [];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
-  plan.start([route()[0], route()[7], route().at(-1)]);
+  plan.start([route()[0], route()[7], route().at(-1)], { resourceAuctionEnabled: true });
   assert.equal(new Set(actions.map(action => action.stepId)).size, actions.length);
   assert.ok(actions.every(action => action.stepId.startsWith(plan.snapshot().runId)));
   plan.onCommandResult(actions[0], true, "accepted");
@@ -476,7 +482,7 @@ test("assigns unique step IDs and records command acknowledgements", () => {
 test("waits through a disconnect grace period and resumes without intervention", () => {
   let clock = 1_000;
   const plan = new EightAccountPlan({ now: () => clock });
-  plan.start([route()[0], route()[7], route().at(-1)], { disconnectGraceMs: 60_000 });
+  plan.start([route()[0], route()[7], route().at(-1)], { resourceAuctionEnabled: true, disconnectGraceMs: 60_000 });
   plan.onDeviceOffline(d2);
   assert.equal(plan.snapshot().status, "running");
   clock += 59_000;
@@ -492,7 +498,7 @@ test("waits through a disconnect grace period and resumes without intervention",
 test("stops with a diagnostic request after grace or configured phase timeout", () => {
   let clock = 1_000;
   const disconnected = new EightAccountPlan({ now: () => clock });
-  disconnected.start([route()[0], route()[7], route().at(-1)], { disconnectGraceMs: 30_000 });
+  disconnected.start([route()[0], route()[7], route().at(-1)], { resourceAuctionEnabled: true, disconnectGraceMs: 30_000 });
   disconnected.onDeviceOffline(d2);
   clock += 30_001;
   disconnected.tick();
@@ -501,7 +507,7 @@ test("stops with a diagnostic request after grace or configured phase timeout", 
 
   clock = 1_000;
   const stalled = new EightAccountPlan({ now: () => clock });
-  stalled.start([route()[0], route()[7], route().at(-1)], {
+  stalled.start([route()[0], route()[7], route().at(-1)], { resourceAuctionEnabled: true,
     phaseTimeouts: { seller_running: 30_000 }
   });
   clock += 30_001;
@@ -514,7 +520,7 @@ test("releases every seller immediately after equipment arrives", () => {
   const actions = [];
   let clock = 1_000;
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => clock });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.onTelemetry(d2, telemetry(0, {
     task: "equipment_sell", status: "running", equipmentListedInBatch: 5
   }));
@@ -531,7 +537,7 @@ test("releases every seller immediately after equipment arrives", () => {
     accountIndex: index === 1 ? 1 : entry.accountIndex }));
   clock = 1_000;
   const sameDevicePlan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => clock });
-  sameDevicePlan.start(sameDeviceRoute);
+  sameDevicePlan.start(sameDeviceRoute, { resourceAuctionEnabled: true });
   sameDevicePlan.onTelemetry(d1, { accounts: [
     { index: 0, automation: { task: "equipment_sell", status: "running", equipmentListedInBatch: 5 } }
   ] });
@@ -547,7 +553,7 @@ test("ignores a stale seller listing error after the remote buyer has the equipm
   let clock = 1_000;
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action),
     now: () => clock });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.onTelemetry(d2, telemetry(0, {
     task: "equipment_sell", status: "running", equipmentListedInBatch: 5
   }));
@@ -578,7 +584,7 @@ test("advances a completed leg when device timestamps lag behind the VPS clock",
   }
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action),
     now: () => serverNow });
-  plan.start(plannedRoute);
+  plan.start(plannedRoute, { resourceAuctionEnabled: true });
   const seller = plannedRoute[0];
   const buyer = plannedRoute[1];
   plan.onTelemetry(seller.deviceId, telemetry(seller.accountIndex, {
@@ -606,7 +612,7 @@ test("skips accounts whose dungeon already completed today", () => {
   const plannedRoute = route();
   plannedRoute[1].automation = { dungeonLastRunAt: today - 60_000 };
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => today });
-  plan.start(plannedRoute);
+  plan.start(plannedRoute, { resourceAuctionEnabled: true });
   const snapshot = plan.snapshot();
   assert.deepEqual(snapshot.route.map((entry) => entry.accountLabel),
     ["hao", "hao2", "hao3", "hao4", "hao5", "hao6", "hao7", "hao"]);
@@ -624,7 +630,7 @@ test("runs only the main account when every small-account dungeon is complete", 
     plannedRoute[index].automation = { dungeonLastRunAt: today - 60_000 };
   }
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => today });
-  plan.start(plannedRoute);
+  plan.start(plannedRoute, { resourceAuctionEnabled: true });
   assert.equal(plan.snapshot().phase, "standalone_main_running");
   assert.deepEqual(plan.snapshot().route.map((entry) => entry.accountLabel), ["hao", "hao"]);
   assert.deepEqual(plan.snapshot().skippedDungeonAccounts,
@@ -640,7 +646,7 @@ test("decorates the direct main return when every account already completed dung
     ...account, automation: { dungeonLastRunAt: today - 60_000 }
   }));
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => today });
-  const started = plan.start(completeRoute, { claimBeforeReturn: true });
+  const started = plan.start(completeRoute, { resourceAuctionEnabled: true, claimBeforeReturn: true });
   assert.equal(actions.at(-1).command, "run_auction_buy");
   assert.equal(actions.at(-1).parameters.claimBeforeReturn, true);
   assert.equal(actions.at(-1).parameters.rewardRunId, started.runId);
@@ -655,7 +661,7 @@ test("reduces hao through hao5 completion to hao, hao6, hao7, hao", () => {
     plannedRoute[index].automation = { dungeonLastRunAt: today - 60_000 };
   }
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => today });
-  const snapshot = plan.start(plannedRoute);
+  const snapshot = plan.start(plannedRoute, { resourceAuctionEnabled: true });
   assert.deepEqual(snapshot.route.map((entry) => entry.accountLabel),
     ["hao", "hao6", "hao7", "hao"]);
   assert.deepEqual(snapshot.skippedDungeonAccounts,
@@ -667,7 +673,7 @@ test("manual resume skips completed accounts after the confirmed holder", () => 
   const actions = [];
   const today = Date.parse("2026-10-22T02:40:00+08:00");
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => today });
-  plan.start(route());
+  plan.start(route(), { resourceAuctionEnabled: true });
   plan.cancel();
   const liveRoute = route();
   liveRoute[4].automation = { dungeonLastRunAt: today - 60_000 };
@@ -725,7 +731,7 @@ test("accepts a Chinese four-account route, nine-piece set, and blank report ema
     "佳人之恋§恋§", "三生戒§恋§", "比翼§恋§", "相望镯§恋§", "尾生之泪§恋§"];
   const actions = [];
   const plan = new EightAccountPlan({ emitAction: (action) => actions.push(action), now: () => 30_000 });
-  const snapshot = plan.start(frostRoute, { items: loverRomance, reportEmail: "" });
+  const snapshot = plan.start(frostRoute, { resourceAuctionEnabled: true, items: loverRomance, reportEmail: "" });
   assert.equal(snapshot.mainAccountLabel, "杂鱼小弟");
   assert.equal(snapshot.reportEmail, "");
   assert.deepEqual(snapshot.items, loverRomance);
@@ -741,7 +747,7 @@ test("starts main resource purchase without waiting for remote seller cleanup", 
     equipmentTransferLastRunAt: clock, dungeonLastRunAt: clock,
     finalEquipLastRunAt: clock, inventoryLastRunAt: clock,
     inventoryStatus: "ok", inventoryCounts: { "进化宝石": 7 } });
-  plan.start(shortRoute);
+  plan.start(shortRoute, { resourceAuctionEnabled: true });
 
   // First leg: hao -> hao2, then hao2 auctions its resources.
   plan.onTelemetry(d2, telemetry(0, { task: "equipment_sell", status: "running",
@@ -780,7 +786,7 @@ test("skips the final main-account item purchase after sixty seconds and returns
   const complete = () => ({ task: "temple", status: "ok", updatedAt: clock,
     equipmentTransferLastRunAt: clock, dungeonLastRunAt: clock,
     finalEquipLastRunAt: clock, inventoryLastRunAt: clock, inventoryStatus: "ok" });
-  plan.start(shortRoute, { returnMaps: { hao: "圣兽云殿", hao7: "绘画小屋" } });
+  plan.start(shortRoute, { resourceAuctionEnabled: true, returnMaps: { hao: "圣兽云殿", hao7: "绘画小屋" } });
 
   plan.onTelemetry(d2, telemetry(0, { task: "equipment_sell", status: "running",
     equipmentListedInBatch: 5 }));
@@ -820,7 +826,7 @@ test("uses the configured item price and returns hao to its map when purchase fa
   const complete = () => ({ task: "temple", status: "ok", updatedAt: clock,
     equipmentTransferLastRunAt: clock, dungeonLastRunAt: clock,
     finalEquipLastRunAt: clock, inventoryLastRunAt: clock, inventoryStatus: "ok" });
-  plan.start(shortRoute, { resourcePrice: 1350,
+  plan.start(shortRoute, { resourceAuctionEnabled: true, resourcePrice: 1350,
     returnMaps: { hao: "伊苏王的神墓", hao7: "绘画小屋" } });
   plan.onTelemetry(d2, telemetry(0, { task: "equipment_sell", status: "running",
     equipmentListedInBatch: 5 }));
@@ -854,7 +860,7 @@ test("brief device reconnect keeps the same relay leg pending for command replay
   let clock = 10_000;
   const shortRoute = [route()[0], route()[2], route().at(-1)];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => clock });
-  plan.start(shortRoute);
+  plan.start(shortRoute, { resourceAuctionEnabled: true });
   let snapshot = plan.onDeviceOffline(d1);
   assert.equal(snapshot.status, "running");
   assert.equal(snapshot.legIndex, 0);
@@ -880,7 +886,7 @@ test("accepts a closed relay route with sixteen unique accounts", () => {
   }));
   const fullRoute = [...accounts, accounts[0]];
   const plan = new EightAccountPlan({ emitAction: action => actions.push(action) });
-  const snapshot = plan.start(fullRoute);
+  const snapshot = plan.start(fullRoute, { resourceAuctionEnabled: true });
   assert.equal(snapshot.fullRoute.length, 17);
   assert.equal(snapshot.status, "running");
   assert.equal(actions[0].accountLabel, "account1");
@@ -895,7 +901,7 @@ test("resumes only the first unverified buyer finish step after confirmed transf
     const actions = [];
     const customRoute = [route()[0], route()[6], route().at(-1)];
     const plan = new EightAccountPlan({ emitAction: action => actions.push(action), now: () => 1_000 });
-    plan.start(customRoute, { returnMaps: { hao6: "绘画小屋" } });
+    plan.start(customRoute, { resourceAuctionEnabled: true, returnMaps: { hao6: "绘画小屋" } });
     plan.onTelemetry(d2, telemetry(0, {
       task: "equipment_sell", status: "running", equipmentListedInBatch: 5
     }));

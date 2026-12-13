@@ -418,6 +418,7 @@ function normalizePlanOptions(value) {
   return { resourceItems, resourceReserveCount, inventoryItems,
     dungeonItems, routeLabels, equipmentItems, equipmentPrice, resourcePrice,
     claimBeforeReturn: source.claimBeforeReturn === true,
+    resourceAuctionEnabled: source.resourceAuctionEnabled === true,
     returnMap, returnMaps, reportEmail,
     disconnectGraceSeconds, disconnectGraceMs: disconnectGraceSeconds * 1000,
     phaseTimeoutSeconds: Object.fromEntries(Object.entries(phaseTimeouts)
@@ -463,8 +464,17 @@ function normalizeDailyRoutineOptions(value) {
   const emailNotify = source.emailNotify === true;
   const reportEmail = typeof source.reportEmail === "string" ? source.reportEmail.trim() : "";
   if (emailNotify && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reportEmail)) throw new Error("通知邮箱格式无效");
+  const scheduleTime = typeof source.scheduleTime === "string" ? source.scheduleTime : "04:00";
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime)) throw new Error("每日任务定时时间无效");
   return { accountLabels, dungeonItems, returnMap, returnMaps, skill,
-    resourceItems, resourcePrice, resourceReserveCount, emailNotify, reportEmail };
+    resourceItems, resourcePrice, resourceReserveCount, emailNotify, reportEmail,
+    scheduleEnabled: source.scheduleEnabled === true && source.scheduleConfirmed === true, scheduleConfirmed: source.scheduleConfirmed === true, scheduleTime,
+    scheduleTimeZone: "Asia/Shanghai",
+    scheduleLastRunDate: typeof source.scheduleLastRunDate === "string"
+      ? source.scheduleLastRunDate : "",
+    scheduleLastAttemptAt: Number(source.scheduleLastAttemptAt) || 0,
+    scheduleLastError: typeof source.scheduleLastError === "string"
+      ? source.scheduleLastError.slice(0, 160) : "" };
 }
 
 function defaultPlanSchedule() {
@@ -618,34 +628,83 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
     return commandId;
   }
 
-  const eightAccountPlan = new EightAccountPlan({
-    emitAction(action) {
-      const commandId = dispatchDeviceCommand(
-        action.deviceId, action.command, action.parameters,
-        { stepId: action.stepId, expiresInMs: 300_000 });
-      pendingPlanCommands.set(commandId, { action: structuredClone(action),
-        sentAt: Date.now(), retryCount: 0 });
-      broadcast({
-        type: "plan.command",
-        plan: "eight_account_daily",
-        commandId,
-        ...action,
-        timestamp: Date.now()
-      });
-    },
-    async onComplete(plan) {
-      try {
-        const result = await sendCompletionReport(plan);
-        const payload = eightAccountPlan.updateEmailStatus(result.status);
-        publishPlan(payload);
-      } catch (error) {
-        const payload = eightAccountPlan.updateEmailStatus(
-          `发送失败：${String(error?.message || error).slice(0, 80)}`);
-        publishPlan(payload);
+  const userPlans = new Map();
+  const userPlansDir = `${stateFile}.user-cycles`;
+  const planKey = (username) => String(username || "");
+  const userPlanFile = (key) => path.join(userPlansDir, Buffer.from(key).toString("hex") + ".json");
+
+  function getUserPlan(username) {
+    const key = planKey(username);
+    if (userPlans.has(key)) return userPlans.get(key);
+    const engine = new EightAccountPlan({
+      emitAction(action) {
+        const commandId = dispatchDeviceCommand(
+          action.deviceId, action.command, action.parameters,
+          { stepId: action.stepId, expiresInMs: 300_000 });
+        pendingPlanCommands.set(commandId, { engine, action: structuredClone(action),
+          sentAt: Date.now(), retryCount: 0 });
+        broadcast({
+          type: "plan.command",
+          plan: "eight_account_daily",
+          commandId,
+          ...action,
+          timestamp: Date.now()
+        });
+      },
+      async onComplete(plan) {
+        try {
+          const result = await sendCompletionReport(plan);
+          if (engine.snapshot().runId !== plan.runId) return;
+          const payload = engine.updateEmailStatus(result.status);
+          publishPlan(payload);
+        } catch (error) {
+          if (engine.snapshot().runId !== plan.runId) return;
+          const payload = engine.updateEmailStatus(
+            `发送失败：${String(error?.message || error).slice(0, 80)}`);
+          publishPlan(payload);
+        }
       }
+    });
+    userPlans.set(key, engine);
+    return engine;
+  }
+
+  const legacyPlan = loadPlanState(stateFile, logger);
+  if (!syncFs.existsSync(userPlansDir) && legacyPlan?.runId) {
+    const key = planKey(legacyPlan.ownerUsername);
+    syncFs.mkdirSync(userPlansDir, { recursive: true, mode: 0o700 });
+    savePlanState(userPlanFile(key), legacyPlan, logger);
+  }
+  if (syncFs.existsSync(userPlansDir)) {
+    for (const file of syncFs.readdirSync(userPlansDir)) {
+      if (!/^(?:[a-f0-9]{2})*\.json$/.test(file)) continue;
+      const saved = loadPlanState(path.join(userPlansDir, file), logger);
+      if (saved?.runId) getUserPlan(saved.ownerUsername).restore(saved);
     }
-  });
-  eightAccountPlan.restore(loadPlanState(stateFile, logger));
+  }
+
+  function updateUserPlan(engine, update) {
+    const before = JSON.stringify(engine.snapshot());
+    const after = update(engine);
+    if (JSON.stringify(after) !== before) publishPlan(after);
+  }
+
+  function occupiedCycleAccounts(except) {
+    return [...userPlans.values()].filter(engine => engine !== except)
+      .flatMap(engine => {
+        const snapshot = engine.snapshot();
+        return ["running", "reconnecting", "intervention"].includes(snapshot.status)
+          ? snapshot.route || [] : [];
+      });
+  }
+
+  function assertNoCycleConflict(route, except) {
+    const occupied = occupiedCycleAccounts(except);
+    if (dailyRoutinePlan.isActive()) occupied.push(...dailyRoutinePlan.snapshot().accounts);
+    const conflict = route.find(account => occupied.some(active =>
+      active.deviceId === account.deviceId && active.accountIndex === account.accountIndex));
+    if (conflict) throw new Error(`账号 ${conflict.accountLabel} 已参与另一装备循环`);
+  }
   const equipmentTransfer = new EquipmentTransferCoordinator({
     emitAction(action) {
       const commandId = dispatchDeviceCommand(action.deviceId, action.command, action.parameters);
@@ -724,13 +783,12 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
   }
 
   function publishPlan(payload) {
+    syncFs.mkdirSync(userPlansDir, { recursive: true, mode: 0o700 });
+    savePlanState(userPlanFile(planKey(payload.ownerUsername)), payload, logger);
     savePlanState(stateFile, payload, logger);
     planDiagnostics.append(payload);
-    const routeDeviceIds = [...new Set((payload?.route || []).map((entry) => entry.deviceId).filter(Boolean))];
     for (const controller of controllers) {
-      if (controller.user?.role === "admin"
-          || (routeDeviceIds.length > 0 && routeDeviceIds.every((deviceId) =>
-            authStore.canAccess(controller.user, deviceId)))) {
+      if (planKey(controller.user?.username) === planKey(payload.ownerUsername)) {
         sendJson(controller, { type: "plan.update", plan: "eight_account_daily", payload });
       }
     }
@@ -755,8 +813,9 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         .map(deviceSummary);
       const suggestion = await gptDiagnostics.analyze({ plan, devices: summaries, screenshot });
       planDiagnostics.writeBundle(plan, { devices: summaries, screenshot, gptSuggestion: suggestion });
-      if (eightAccountPlan.snapshot().runId === plan.runId) {
-        publishPlan(eightAccountPlan.applyGptSuggestion(suggestion));
+      const engine = userPlans.get(planKey(plan.ownerUsername));
+      if (engine?.snapshot().runId === plan.runId) {
+        publishPlan(engine.applyGptSuggestion(suggestion));
       }
     } finally {
       diagnosticsInFlight.delete(key);
@@ -800,6 +859,11 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
 
   function replayPendingForDevice(deviceId) {
     for (const [oldCommandId, pending] of [...pendingPlanCommands]) {
+      const snapshot = pending.engine.snapshot();
+      if (snapshot.runId !== pending.action.runId || !["running", "reconnecting"].includes(snapshot.status)) {
+        pendingPlanCommands.delete(oldCommandId);
+        continue;
+      }
       if (pending.action.deviceId !== deviceId) continue;
       try {
         const commandId = dispatchDeviceCommand(deviceId, pending.action.command,
@@ -814,12 +878,12 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
     }
     const alreadyPending = new Set([...pendingPlanCommands.values()]
       .map((pending) => pending.action.stepId));
-    for (const action of eightAccountPlan.outstandingActionsForDevice(deviceId)) {
+    for (const engine of userPlans.values()) for (const action of engine.outstandingActionsForDevice(deviceId)) {
       if (alreadyPending.has(action.stepId)) continue;
       try {
         const commandId = dispatchDeviceCommand(deviceId, action.command, action.parameters,
           { stepId: action.stepId, expiresInMs: 300_000 });
-        pendingPlanCommands.set(commandId, { action: structuredClone(action),
+        pendingPlanCommands.set(commandId, { engine, action: structuredClone(action),
           sentAt: Date.now(), retryCount: 0 });
       } catch {
         // The normal reconnect grace period remains authoritative.
@@ -840,8 +904,8 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       pendingPlanCommands.delete(commandId);
       const accepted = local.status === "running"
         || (local.status === "completed" && local.success !== false);
-      eightAccountPlan.onCommandResult(pending.action, accepted,
-        local.message || `APP本地账本对账：${local.status}`);
+      updateUserPlan(pending.engine, engine => engine.onCommandResult(pending.action, accepted,
+        local.message || `APP本地账本对账：${local.status}`));
       changed = true;
     }
     return changed;
@@ -895,17 +959,28 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
 
   function canAccessCurrentPlan(user) {
     if (user?.role === "admin") return true;
-    const route = eightAccountPlan.snapshot().route || [];
+    const route = getUserPlan(user?.username).snapshot().route || [];
     return route.length > 0 && route.every((entry) =>
       authStore.canAccess(user, entry.deviceId));
   }
 
+  function assertNoSingleTransferConflict(route) {
+    if (!equipmentTransfer.isActive()) return;
+    const { seller, buyer } = equipmentTransfer.snapshot();
+    const conflict = route.find(account => [seller, buyer].some(active =>
+      active?.deviceId === account.deviceId && active.accountIndex === account.accountIndex));
+    if (conflict) throw new Error(`账号 ${conflict.accountLabel} 有单次转移正在运行或等待处理`);
+  }
+
   function startConfiguredPlan(options, user = { role: "admin" }) {
-    if (equipmentTransfer.isActive()) throw new Error("单次转移正在运行或等待处理，请先检查并中断该任务");
     const summaries = accessibleSummaries(user);
     const route = resolveAccountRoute(summaries, options.routeLabels);
-    return eightAccountPlan.start(route, {
+    assertNoSingleTransferConflict(route);
+    const engine = getUserPlan(user?.username);
+    assertNoCycleConflict(route, engine);
+    return engine.start(route, {
       claimBeforeReturn: options.claimBeforeReturn === true,
+      resourceAuctionEnabled: options.resourceAuctionEnabled === true,
       items: Array.isArray(options.equipmentItems) ? options.equipmentItems : undefined,
       resourceItems: Array.isArray(options.resourceItems) ? options.resourceItems : undefined,
       resourceReserveCount: options.resourceReserveCount,
@@ -921,12 +996,14 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
   }
 
   function startResourceSweep(options, user = { role: "admin" }) {
-    if (equipmentTransfer.isActive()) throw new Error("单次转移正在运行或等待处理，请先检查并中断该任务");
     const summaries = accessibleSummaries(user);
     const mainAccount = options.routeLabels[0];
     const routeLabels = [...options.routeLabels.slice(1, -1), mainAccount];
     const route = resolveAccountRoute(summaries, routeLabels);
-    return eightAccountPlan.startResourceSweep(route, {
+    assertNoSingleTransferConflict(route);
+    const engine = getUserPlan(user?.username);
+    assertNoCycleConflict(route, engine);
+    return engine.startResourceSweep(route, {
       resourceItems: Array.isArray(options.resourceItems) ? options.resourceItems : undefined,
       resourceReserveCount: options.resourceReserveCount,
       resourcePrice: options.resourcePrice,
@@ -937,11 +1014,15 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
   }
 
   function startDailyRoutine(options, user = { role: "admin" }) {
-    if (equipmentTransfer.isActive()) throw new Error("单次转移正在运行，请先中断");
-    if (["running", "intervention"].includes(eightAccountPlan.snapshot().status)) {
-      throw new Error("挂机脚本正在运行，请先完成或中断");
-    }
     const route = resolveAccountRoute(accessibleSummaries(user), options.accountLabels);
+    const transfer = equipmentTransfer.snapshot();
+    const occupied = [
+      ...occupiedCycleAccounts(),
+      ...(equipmentTransfer.isActive() ? [transfer.seller, transfer.buyer] : [])
+    ].filter(Boolean);
+    const conflict = route.find(account => occupied.some(active =>
+      active.deviceId === account.deviceId && active.accountIndex === account.accountIndex));
+    if (conflict) throw new Error(`账号 ${conflict.accountLabel} 正在参与装备转移，请先完成或中断该任务`);
     return dailyRoutinePlan.start(route, options, user);
   }
 
@@ -983,9 +1064,9 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         devices.set(entry.deviceId, entry);
         sendJson(socket, { type: "device.accepted", serverTime: Date.now() });
         broadcast({ type: "device.online", device: deviceSummary(entry) });
-        const beforeOnline = JSON.stringify(eightAccountPlan.snapshot());
-        const afterOnline = eightAccountPlan.onDeviceOnline(entry.deviceId);
-        if (JSON.stringify(afterOnline) !== beforeOnline) publishPlan(afterOnline);
+        for (const engine of userPlans.values()) {
+          updateUserPlan(engine, plan => plan.onDeviceOnline(entry.deviceId));
+        }
         replayPendingForDevice(entry.deviceId);
         return;
       }
@@ -1003,7 +1084,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         entry.telemetrySequence = Number.isSafeInteger(incomingSequence) && incomingSequence > 0
           ? incomingSequence : Number(entry.telemetrySequence || 0) + 1;
         entry.telemetry = message.payload;
-        const reconciled = reconcilePendingSteps(entry.deviceId, entry.telemetry);
+        reconcilePendingSteps(entry.deviceId, entry.telemetry);
         syncReportedAccounts(entry.deviceId);
         broadcast({
           type: "telemetry.update",
@@ -1011,15 +1092,13 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           timestamp: Number(message.timestamp) || Date.now(),
           payload: entry.telemetry
         });
-        const before = JSON.stringify(eightAccountPlan.snapshot());
-        const after = eightAccountPlan.onTelemetry(entry.deviceId, entry.telemetry);
-        const verified = new Set(after.stepLedger.filter(step => step.status === "verified")
-          .map(step => step.stepId));
-        for (const [commandId, pending] of pendingPlanCommands) {
-          if (verified.has(pending.action.stepId)) pendingPlanCommands.delete(commandId);
-        }
-        if (reconciled || JSON.stringify(after) !== before) {
-          publishPlan(after);
+        for (const engine of userPlans.values()) {
+          updateUserPlan(engine, plan => plan.onTelemetry(entry.deviceId, entry.telemetry));
+          const verified = new Set(engine.snapshot().stepLedger.filter(step => step.status === "verified")
+            .map(step => step.stepId));
+          for (const [commandId, pending] of pendingPlanCommands) {
+            if (pending.engine === engine && verified.has(pending.action.stepId)) pendingPlanCommands.delete(commandId);
+          }
         }
         equipmentTransfer.onTelemetry(entry.deviceId, entry.telemetry);
         dailyRoutinePlan.onTelemetry(entry.deviceId, entry.telemetry);
@@ -1030,10 +1109,8 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         const pending = pendingPlanCommands.get(message.commandId);
         if (pending && pending.action.deviceId === entry.deviceId) {
           pendingPlanCommands.delete(message.commandId);
-          const before = JSON.stringify(eightAccountPlan.snapshot());
-          const after = eightAccountPlan.onCommandResult(pending.action,
-            message.success === true, String(message.message ?? ""));
-          if (JSON.stringify(after) !== before) publishPlan(after);
+          updateUserPlan(pending.engine, engine => engine.onCommandResult(pending.action,
+            message.success === true, String(message.message ?? "")));
         }
         const transferPending = pendingTransferCommands.get(message.commandId);
         if (transferPending && transferPending.action.deviceId === entry.deviceId) {
@@ -1101,10 +1178,8 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       if (socket.deviceId && devices.get(socket.deviceId)?.socket === socket) {
         devices.delete(socket.deviceId);
         broadcast({ type: "device.offline", deviceId: socket.deviceId, timestamp: Date.now() });
-        const before = JSON.stringify(eightAccountPlan.snapshot());
-        const after = eightAccountPlan.onDeviceOffline(socket.deviceId);
-        if (JSON.stringify(after) !== before) {
-          publishPlan(after);
+        for (const engine of userPlans.values()) {
+          updateUserPlan(engine, plan => plan.onDeviceOffline(socket.deviceId));
         }
         equipmentTransfer.onDeviceOffline(socket.deviceId);
       }
@@ -1139,7 +1214,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         sendJson(socket, { type: "control.accepted", serverTime: Date.now(),
           user: { username: user.username, role: user.role } });
         broadcastSnapshot(socket);
-        const planSnapshot = eightAccountPlan.snapshot();
+        const planSnapshot = getUserPlan(user.username).snapshot();
         const transferSnapshot = equipmentTransfer.snapshot();
         if (user.role === "admin" || user.id === transferSnapshot.ownerId) {
           sendJson(socket, { type: "equipment.transfer.update", payload: transferSnapshot });
@@ -1221,7 +1296,12 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       }
       if (message.type === "daily.routine.settings.update") {
         try {
-          const options = normalizeDailyRoutineOptions(message.options);
+          const previous = authStore.getSettings(socket.user).dailyRoutineOptions || {};
+          const options = normalizeDailyRoutineOptions({ ...message.options,
+            scheduleConfirmed: typeof message.options?.scheduleEnabled === "boolean",
+            scheduleLastRunDate: previous.scheduleLastRunDate,
+            scheduleLastAttemptAt: previous.scheduleLastAttemptAt,
+            scheduleLastError: previous.scheduleLastError });
           const settings = authStore.updateSettings(socket.user, { dailyRoutineOptions: options });
           sendJson(socket, { type: "user.settings", payload: settings });
           sendJson(socket, { type: "daily.routine.settings.saved" });
@@ -1288,9 +1368,6 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       }
       if (message.type === "equipment.transfer.start") {
         try {
-          if (eightAccountPlan.snapshot().status === "running") {
-            throw new Error("多用户挂机正在运行，请先中断计划后再使用单次定向转移");
-          }
           const sellerLabel = String(message.sellerLabel || "").trim();
           const buyerLabel = String(message.buyerLabel || "").trim();
           const items = Array.isArray(message.items)
@@ -1304,6 +1381,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           }
           const [seller, buyer] = resolveAccountRoute(
             accessibleSummaries(socket.user), [sellerLabel, buyerLabel]);
+          assertNoCycleConflict([seller, buyer]);
           equipmentTransfer.start({ ownerId: socket.user?.id, seller, buyer,
             items, price, returnMap });
         } catch (error) {
@@ -1327,9 +1405,9 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           return;
         }
         try {
-          if (equipmentTransfer.isActive()) throw new Error("请先中断正在运行或等待处理的单次转移");
           const summaries = accessibleSummaries(socket.user);
-          const planSnapshot = eightAccountPlan.snapshot();
+          const engine = getUserPlan(socket.user.username);
+          const planSnapshot = engine.snapshot();
           const snapshotLabels = Array.isArray(planSnapshot.fullRoute)
             ? planSnapshot.fullRoute.map((entry) => entry.accountLabel) : [];
           const snapshotIsClosed = snapshotLabels.length >= 3
@@ -1342,9 +1420,11 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           const labels = snapshotIsClosed
             ? snapshotLabels : savedSchedule.options.routeLabels;
           const route = resolveAccountRoute(summaries, labels);
+          assertNoSingleTransferConflict(route);
           const holder = typeof message.equipmentHolder === "string"
             ? message.equipmentHolder.trim() : "";
-          const payload = eightAccountPlan.resume(route, holder);
+          assertNoCycleConflict(route, engine);
+          const payload = engine.resume(route, holder);
           publishPlan(payload);
         } catch (error) {
           sendJson(socket, { type: "plan.error", message: String(error?.message || error) });
@@ -1357,7 +1437,7 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
           return;
         }
         try {
-          const payload = eightAccountPlan.cancel("用户从监控页面中断");
+          const payload = getUserPlan(socket.user.username).cancel("用户从监控页面中断");
           publishPlan(payload);
         } catch (error) {
           sendJson(socket, { type: "plan.error", message: String(error?.message || error) });
@@ -1455,8 +1535,13 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
       dailyRoutinePlan.onCommandResult(pending.action, false, "30秒内未收到APP确认");
     }
     for (const [commandId, pending] of pendingPlanCommands) {
+      const snapshot = pending.engine.snapshot();
+      if (snapshot.runId !== pending.action.runId || !["running", "reconnecting"].includes(snapshot.status)) {
+        pendingPlanCommands.delete(commandId);
+        continue;
+      }
       if (now - pending.sentAt < 30_000) continue;
-      if (eightAccountPlan.isDeviceInGrace(pending.action.deviceId)) continue;
+      if (pending.engine.isDeviceInGrace(pending.action.deviceId)) continue;
       if (devices.has(pending.action.deviceId) && Number(pending.retryCount || 0) < 2) {
         try {
           const replacementId = dispatchDeviceCommand(pending.action.deviceId,
@@ -1471,26 +1556,19 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
         }
       }
       pendingPlanCommands.delete(commandId);
-      const beforeTimeout = JSON.stringify(eightAccountPlan.snapshot());
-      const afterTimeout = eightAccountPlan.onCommandResult(
-        pending.action, false, "重放两次后仍未收到APP执行账本确认");
-      if (JSON.stringify(afterTimeout) !== beforeTimeout) publishPlan(afterTimeout);
+      updateUserPlan(pending.engine, engine => engine.onCommandResult(
+        pending.action, false, "重放两次后仍未收到APP执行账本确认"));
     }
-    const before = JSON.stringify(eightAccountPlan.snapshot());
-    const after = eightAccountPlan.tick();
-    if (JSON.stringify(after) !== before) {
-      publishPlan(after);
-    }
+    for (const engine of userPlans.values()) updateUserPlan(engine, plan => plan.tick());
   }, 1_000);
   planTicker.unref();
   const scheduleTicker = setInterval(() => {
-    if (equipmentTransfer.isActive()) return;
-    if (["running", "intervention"].includes(eightAccountPlan.snapshot().status)) return;
     for (const user of authStore.scheduledUsers()) {
       const settings = authStore.getSettings(user);
       let schedule;
       try { schedule = normalizePlanSchedule(settings.planSchedule); } catch { continue; }
-      if (!schedule.enabled) continue;
+      if (!schedule.enabled || ["running", "reconnecting", "intervention"].includes(
+        getUserPlan(user.username).snapshot().status)) continue;
       const local = zonedClock(Date.now(), schedule.timeZone);
       if (local.minutes < timeToMinutes(schedule.time)
           || schedule.lastRunDate === local.date
@@ -1514,11 +1592,43 @@ export function createRelayServer({ adminToken, deviceToken, logger = console,
     }
   }, 15_000);
   scheduleTicker.unref();
+  const dailyRoutineScheduleTicker = setInterval(() => {
+    if (dailyRoutinePlan.isActive()) return;
+    for (const user of authStore.scheduledUsers()) {
+      const settings = authStore.getSettings(user);
+      let options;
+      try { options = normalizeDailyRoutineOptions(settings.dailyRoutineOptions); } catch { continue; }
+      if (!options.scheduleEnabled) continue;
+      const local = zonedClock(Date.now(), options.scheduleTimeZone);
+      if (local.minutes < timeToMinutes(options.scheduleTime)
+          || options.scheduleLastRunDate === local.date
+          || Date.now() - options.scheduleLastAttemptAt < 5 * 60_000) continue;
+      options.scheduleLastAttemptAt = Date.now();
+      try {
+        publishDailyRoutine(startDailyRoutine(options, user));
+        options.scheduleLastRunDate = local.date;
+        options.scheduleLastError = "";
+      } catch (error) {
+        options.scheduleLastError = String(error?.message || error).slice(0, 160);
+      }
+      const updated = authStore.updateSettings(user, { dailyRoutineOptions: options });
+      for (const controller of controllers) {
+        if (controller.user?.id === user.id) {
+          sendJson(controller, { type: "user.settings", payload: updated });
+        }
+      }
+      break;
+    }
+  }, 15_000);
+  dailyRoutineScheduleTicker.unref();
+
+
 
   server.on("close", () => {
     clearInterval(heartbeat);
     clearInterval(planTicker);
     clearInterval(scheduleTicker);
+    clearInterval(dailyRoutineScheduleTicker);
     for (const socket of deviceServer.clients) socket.terminate();
     for (const socket of controlServer.clients) socket.terminate();
     deviceServer.close();

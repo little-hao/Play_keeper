@@ -247,7 +247,7 @@ elements.startDailyPlan.addEventListener("click", () => {
   const options = readPlanOptions();
   if (!options) return;
   socket.send(JSON.stringify({ type: "plan.start", plan: "eight_account_daily",
-    options: { ...options, claimBeforeReturn: document.querySelector("#planClaimBeforeReturn").checked } }));
+    options: { ...options, resourceAuctionEnabled: document.querySelector("#planResourceAuctionEnabled").checked, claimBeforeReturn: document.querySelector("#planClaimBeforeReturn").checked } }));
   showFeedback("已提交多用户挂机请求，等待服务器确认；不要重复点击", "pending");
 });
 elements.retryDailyPlan.addEventListener("click", () => {
@@ -803,10 +803,14 @@ function renderDailyPlan() {
   const offlineEntries = Object.values(dailyPlan.disconnectedDevices || {});
   const reconnectSummary = offlineEntries.length
     ? ` · 等待设备重连：${offlineEntries.map((entry) => entry.accountLabel || "设备").join("、")}` : "";
+  const cleanupWarning = (dailyPlan.warnings || [])
+    .filter(entry => entry.result === "seller_cleanup_warning").at(-1);
+  const cleanupSummary = cleanupWarning
+    ? ` · 卖方收尾告警：${cleanupWarning.account} · ${cleanupWarning.message}` : "";
   elements.dailyPlanDetail.textContent = (dailyPlan.error
     ? `装备所在：${holder} · ${dailyPlan.error}`
     : `当前：${current} · 装备所在：${holder} · 已完成 ${completed}/${total}${email}`)
-    + routeSummary + reconnectSummary;
+    + routeSummary + reconnectSummary + cleanupSummary;
   elements.dailyPlanProgress.style.width = `${Math.min(100, completed * 100 / total)}%`;
   elements.startDailyPlan.disabled = ["running", "reconnecting", "intervention"].includes(dailyPlan.status);
   elements.retryDailyPlan.disabled = !["intervention", "error", "cancelled"].includes(dailyPlan.status);
@@ -836,9 +840,15 @@ function renderDailyPlan() {
     ? "确认套装账号并继续" : "重试当前步骤";
   elements.cancelDailyPlan.disabled = !["running", "intervention"].includes(dailyPlan.status);
   if (["intervention", "error", "cancelled"].includes(dailyPlan.status)) {
-    const advice = dailyPlan.gptSuggestion?.summary
+    const advice = dailyPlan.gptSuggestion?.enabled !== false
+      && dailyPlan.gptSuggestion?.summary && !dailyPlan.gptSuggestion.summary.includes("GPT 诊断未启用")
       ? ` GPT诊断建议（只读）：${dailyPlan.gptSuggestion.summary}；${dailyPlan.gptSuggestion.recommendation || ""}` : "";
-    elements.planIntervention.textContent = `报错账号：${dailyPlan.errorAccount || "当前账号"}；装备所在：${holder}；${dailyPlan.error || "任务已中断"}。现场会持续保留，人工处理后可从装备所在账号继续。${advice}`;
+    const sellerPaused = dailyPlan.status === "intervention" && dailyPlan.phase === "seller_running"
+      && dailyPlan.buyerStarted === false && dailyPlan.sellerReleased === false;
+    const nextStep = sellerPaused
+      ? "买方未启动，卖方收尾未下发。若手机仍在刷新交易所，请先停止上架脚本，再核对装备和挂单。"
+      : "核对装备实际位置后，可从对应账号继续。";
+    elements.planIntervention.textContent = `报错账号：${dailyPlan.errorAccount || "当前账号"}；装备所在：${holder}；${dailyPlan.error || "任务已中断"}。${nextStep}${advice}`;
     elements.planIntervention.classList.remove("hidden");
   } else {
     elements.planIntervention.classList.add("hidden");
@@ -937,6 +947,8 @@ function renderAccountDailyConfig() {
     for (const checkbox of accountBox.querySelectorAll("input[type=checkbox]")) {
       checkbox.checked = saved.accountLabels?.includes(checkbox.value) ?? true;
     }
+    document.querySelector("#accountDailyScheduleEnabled").checked = saved.scheduleEnabled === true && saved.scheduleConfirmed === true;
+    document.querySelector("#accountDailyScheduleTime").value = saved.scheduleTime || "04:00";
     if (Array.isArray(saved.dungeonItems)) document.querySelector("#accountDailyDungeons").value = saved.dungeonItems.join(",");
     document.querySelector("#accountDailySkill").value = saved.skill === "auto" ? "" : (saved.skill || "");
     document.querySelector("#accountDailyReturnMap").value = saved.returnMap || "圣诞小屋";
@@ -974,7 +986,9 @@ function readAccountDailyOptions() {
     skill: document.querySelector("#accountDailySkill").value.trim() || "auto",
     resourceItems, resourcePrice: Number(document.querySelector("#accountDailyResourcePrice").value || 920),
     resourceReserveCount: Number(document.querySelector("#accountDailyResourceReserve").value),
-    emailNotify, reportEmail };
+    emailNotify, reportEmail,
+    scheduleEnabled: document.querySelector("#accountDailyScheduleEnabled").checked,
+    scheduleTime: document.querySelector("#accountDailyScheduleTime").value || "04:00" };
 }
 
 function renderAccountDailyRoutine() {
@@ -986,10 +1000,9 @@ function renderAccountDailyRoutine() {
     success: "已完成", error: "有错误", cancelled: "已中断" };
   status.textContent = labels[accountDaily.status] || accountDaily.status;
   status.className = `state ${["running", "awaiting_auction"].includes(accountDaily.status) ? "online" : "offline"}`;
-  document.querySelector(".account-daily-routine-panel").open = ["running", "awaiting_auction", "error"].includes(accountDaily.status);
   progress.replaceChildren();
   const accountStatusLabels = {
-    queued: "等待", running: "运行中", ok: "已完成", error: "错误",
+    queued: "等待", refreshing: "刷新页面", running: "运行中", ok: "已完成", error: "错误",
     unverified: "待核验", inventory_pending: "背包汇总", returning: "返回挂机",
     skipped: "已跳过", cancelled: "已中断"
   };
@@ -1000,7 +1013,12 @@ function renderAccountDailyRoutine() {
     const state = document.createElement("span"); state.className = "routine-state";
     state.textContent = accountStatusLabels[accountStatus] || accountStatus;
     const text = document.createElement("span"); text.className = "routine-message";
-    text.textContent = account.message || "等待执行"; text.title = text.textContent;
+    const message = account.message || "等待执行";
+    const failedStep = message.split("部分步骤未验证：").at(-1)
+      .split(/；(?:refresh=|探测历史：)/, 1)[0].trim();
+    text.textContent = ["error", "unverified"].includes(accountStatus)
+      ? (failedStep.length > 90 ? failedStep.slice(0, 89) + "…" : failedStep)
+      : message;
     row.append(strong, state, text); progress.append(row);
   }
   const pending = ["running", "awaiting_auction"].includes(accountDaily.status)
@@ -1011,6 +1029,11 @@ function renderAccountDailyRoutine() {
   if (countdown) countdown.textContent = `${remain} 秒后默认不拍卖`;
   document.querySelector("#startAccountDaily").disabled = ["running", "awaiting_auction"].includes(accountDaily.status);
   document.querySelector("#cancelAccountDaily").disabled = !["running", "awaiting_auction"].includes(accountDaily.status);
+  const saved = userSettings.dailyRoutineOptions || {};
+  const last = saved.scheduleLastRunDate ? ` · 上次运行 ${saved.scheduleLastRunDate}` : "";
+  const error = saved.scheduleLastError ? ` · 上次启动失败：${saved.scheduleLastError}` : "";
+  document.querySelector("#accountDailyScheduleStatus").textContent = saved.scheduleEnabled && saved.scheduleConfirmed
+    ? `每天 ${saved.scheduleTime || "04:00"}（北京时间）${last}${error}` : "每日定时未启用";
 }
 
 document.querySelector("#startAccountDaily").addEventListener("click", () => {
@@ -1344,7 +1367,9 @@ function renderGlobalDailyMonitor() {
       || /未找到挂机辅助背包|背包快照失败/.test(failure?.message || "");
     if (failure?.capturedAt && !obsoleteInventoryFailure) {
       const retained = failure.screenshotAvailable ? "已保留截图" : "已保留信息";
-      inventory.textContent += ` · 异常${retained}：${failure.message || failure.task || "未知错误"}`;
+      const summary = (failure.message || failure.task || "未知错误")
+        .split(/(?<=；)\s*(?:refresh=\d+\s*,\s*probe=|探测历史：)/, 1)[0].trim();
+      inventory.textContent += ` · 异常${retained}：${summary}`;
     }
     const refresh = document.createElement("button");
     refresh.className = "secondary";

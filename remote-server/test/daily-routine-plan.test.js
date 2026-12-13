@@ -20,15 +20,24 @@ function completeVerifiedAccount(plan, started, account, now = Date.now()) {
 }
 
 test("dispatches account routines concurrently with per-account return maps", () => {
+  let clock = 50_000;
   const actions = [];
-  const plan = new DailyRoutinePlan({ emitAction: (action) => actions.push(action) });
+  function confirmRefresh() {
+    for (const action of actions.filter(action => action.command === "reload_account")) {
+      plan.onCommandResult(action, true);
+    }
+    clock += 4_000;
+    plan.tick();
+  }
+  const plan = new DailyRoutinePlan({ emitAction: (action) => actions.push(action), now: () => clock });
   const result = plan.start(route, { dungeonItems: ["圣诞小屋"], returnMap: "圣兽云殿",
     returnMaps: { hao1: "绘画小屋" } }, { id: "owner", username: "hao" });
+  confirmRefresh();
   assert.equal(result.status, "running");
-  assert.equal(actions.length, 2);
-  assert.deepEqual(actions.map((action) => action.command), ["run_daily_routine", "run_daily_routine"]);
-  assert.equal(actions[0].parameters.returnMap, "圣兽云殿");
-  assert.equal(actions[1].parameters.returnMap, "绘画小屋");
+  assert.equal(actions.length, 4);
+  assert.deepEqual(actions.map((action) => action.command), ["reload_account", "reload_account", "run_daily_routine", "run_daily_routine"]);
+  assert.equal(actions[2].parameters.returnMap, "圣兽云殿");
+  assert.equal(actions[3].parameters.returnMap, "绘画小屋");
 });
 
 test("defaults to no auction after 30 seconds and completes after all accounts return to hang", () => {
@@ -65,6 +74,13 @@ test("marks an APP ok result unverified when task evidence is missing", () => {
 test("batches accounts by the concurrency limit reported by one device", () => {
   let clock = 50_000;
   const actions = [];
+  function confirmRefresh() {
+    for (const action of actions.filter(action => action.command === "reload_account")) {
+      plan.onCommandResult(action, true);
+    }
+    clock += 4_000;
+    plan.tick();
+  }
   const accounts = Array.from({ length: 8 }, (_, accountIndex) => ({
     deviceId: "PK-EIGHT", accountIndex, accountLabel: `hao${accountIndex || ""}`,
     concurrencyLimit: 4
@@ -72,6 +88,7 @@ test("batches accounts by the concurrency limit reported by one device", () => {
   const plan = new DailyRoutinePlan({ emitAction: (action) => actions.push(action),
     now: () => clock });
   const started = plan.start(accounts, { dungeonItems: ["圣诞小屋"] }, {});
+  confirmRefresh();
   assert.equal(actions.filter((action) => action.command === "run_daily_routine").length, 4);
   assert.deepEqual(plan.snapshot().accounts.map((account) => account.status),
     ["running", "running", "running", "running", "queued", "queued", "queued", "queued"]);
@@ -79,6 +96,7 @@ test("batches accounts by the concurrency limit reported by one device", () => {
   completeVerifiedAccount(plan, started, accounts[0], clock);
   assert.equal(actions.filter((action) => action.command === "run_daily_routine").length, 4);
   for (const account of accounts.slice(1, 4)) completeVerifiedAccount(plan, started, account, ++clock);
+  confirmRefresh();
   assert.equal(actions.filter((action) => action.command === "run_daily_routine").length, 8);
   assert.equal(actions.filter((action) => action.command === "run_daily_routine").at(-1)
     .accountIndex, 7);
@@ -98,13 +116,22 @@ test("thirty-second task UI timeouts are warnings and allow the next stage", () 
 });
 
 test("dispatches sixteen accounts in the maximum environment", () => {
+  let clock = 50_000;
   const actions = [];
+  function confirmRefresh() {
+    for (const action of actions.filter(action => action.command === "reload_account")) {
+      plan.onCommandResult(action, true);
+    }
+    clock += 4_000;
+    plan.tick();
+  }
   const accounts = Array.from({ length: 16 }, (_, accountIndex) => ({
     deviceId: "PK-SIXTEEN", accountIndex, accountLabel: `account${accountIndex + 1}`,
     concurrencyLimit: 16
   }));
-  const plan = new DailyRoutinePlan({ emitAction: (action) => actions.push(action) });
+  const plan = new DailyRoutinePlan({ emitAction: (action) => actions.push(action), now: () => clock });
   plan.start(accounts, { dungeonItems: ["圣诞小屋"] }, {});
+  confirmRefresh();
   assert.equal(actions.filter((action) => action.command === "run_daily_routine").length, 16);
   assert.ok(plan.snapshot().accounts.every((account) => account.status === "running"));
 });

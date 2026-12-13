@@ -229,6 +229,7 @@ export class EightAccountPlan {
       startedAt: now, updatedAt: now, phaseStartedAt: now, legIndex: 0,
       phase: "starting_leg", route: activeRoute.map((entry) => ({ ...entry })), items: [...items],
       claimBeforeReturn: options.claimBeforeReturn === true,
+      resourceAuctionEnabled: options.resourceAuctionEnabled === true,
       fullRoute: fullRoute.map((entry) => ({ ...entry })), skippedDungeonAccounts,
       mainAccountLabel: route[0].accountLabel,
       resourceItems: [...new Set(resourceItems.map((item) => String(item).trim()).filter(Boolean))],
@@ -521,30 +522,32 @@ export class EightAccountPlan {
         this.#scheduleSellerAfterTransfer(leg, buyer);
         if (this.state.sellerCleanupDueAt > 0) this.#releaseScheduledSeller();
       }
-      if (!this.state.sellerReleased
-          && seller?.task === "equipment_sell" && seller.status === "error") {
+      const currentSellerListing = seller?.task === "equipment_sell"
+        && this.#freshValue(leg.seller, seller, "updatedAt");
+      if (!this.state.sellerReleased && currentSellerListing && seller.status === "error") {
         return this.#handleAccountFailure(leg.seller,
           `${leg.seller.accountLabel} 上架失败：${seller.lastMessage || "未知错误"}`);
       }
       if (buyer && this.state.equipmentHolderLabel === leg.buyer.accountLabel) {
         this.#recordBuyerFinishStage(leg.buyer, buyer);
       }
-      if (buyer?.status === "error") {
+      if (this.state.buyerStarted && buyer?.status === "error"
+          && ["equipment_buy", "dungeon_queue", "inventory_snapshot", "temple"].includes(buyer.task)
+          && this.#freshValue(leg.buyer, buyer, "updatedAt")) {
         return this.#handleAccountFailure(leg.buyer,
           `${leg.buyer.accountLabel} 执行失败：${buyer.lastMessage || "未知错误"}`);
       }
       if (this.state.sellerReleased && seller?.task === "seller_cleanup"
           && seller.status === "error") {
-        return this.#handleAccountFailure(leg.seller,
-          `${leg.seller.accountLabel} 重新穿戴或返回挂机失败：${seller.lastMessage || "未知错误"}`,
-          { sellerCleanup: true });
+        this.#recordSellerCleanupFailure(leg.seller.accountLabel,
+          `重新穿戴或返回挂机失败：${seller.lastMessage || "未知错误"}`);
       }
       if (this.state.sellerReleased && seller?.task === "temple" && seller.status === "ok"
           && this.#freshValue(leg.seller, seller, "updatedAt")
           && this.#freshValue(leg.seller, seller, "finalEquipLastRunAt")) {
         this.state.sellerCleaned = true;
       }
-      if (!this.state.buyerStarted && seller?.task === "equipment_sell" && seller.status === "running"
+      if (!this.state.buyerStarted && currentSellerListing && seller.status === "running"
           && Number(seller.equipmentListedInBatch) > 0) {
         this.state.buyerStarted = true;
         this.state.phase = "buyer_running";
@@ -743,20 +746,25 @@ export class EightAccountPlan {
     this.#command(leg.seller, "run_seller_cleanup", { accountIndex: leg.seller.accountIndex });
   }
 
-  #handleAccountFailure(account, message, { sellerCleanup = false } = {}) {
+  #recordSellerCleanupFailure(account, message) {
+    this.state.sellerCleaned = false;
+    const { legIndex, warnings } = this.state;
+    const result = "seller_cleanup_warning";
+    if (warnings.some(entry => entry.result === result && entry.legIndex === legIndex
+        && entry.account === account && entry.message === message)) return;
+    warnings.push({ account, legIndex, createdAt: this.now(), result, message });
+    this.state.updatedAt = this.now();
+  }
+
+  #handleAccountFailure(account, message) {
     const record = this.#record();
     if (record) record.warning = message;
     if (account.accountLabel === this.state.equipmentHolderLabel) {
-      return this.#intervene(`${message}；厄菲斯神套装可能在该账号，请人工确认`,
+      return this.#intervene(`${message}；本轮目标装备可能仍在「${account.accountLabel}」，请核对穿戴、背包和交易所挂单`,
         account.accountLabel);
     }
     this.state.history.push({ account: account.accountLabel, completedAt: this.now(),
       result: "skipped_error", message });
-    if (sellerCleanup) {
-      this.state.sellerCleaned = true;
-      this.state.updatedAt = this.now();
-      return this.snapshot();
-    }
     const leg = this.#currentLeg();
     if (leg && account.accountLabel === leg.buyer.accountLabel) {
       // The seller may still be polling its current listing batch. Stop that run before
@@ -869,6 +877,14 @@ export class EightAccountPlan {
   }
 
   #startMainBuy(account) {
+    if (this.state.mode === "daily" && this.state.resourceAuctionEnabled === false) {
+      Object.assign(this.state, { phase: "main_buy_running", phaseStartedAt: this.now(),
+        updatedAt: this.now(), mainBuySeen: true, mainBuyTimedOut: false });
+      this.#command(account, "configure_return_hang", {
+        accountIndex: account.accountIndex, map: this.#returnMapFor(account) });
+      this.#command(account, "run_temple_guard", { accountIndex: account.accountIndex });
+      return;
+    }
     Object.assign(this.state, { phase: "main_buy_running", phaseStartedAt: this.now(),
       updatedAt: this.now(), mainBuySeen: false, mainBuyTimedOut: false });
     this.#configureResourcesAndReturn(account);
@@ -884,6 +900,7 @@ export class EightAccountPlan {
     if (!this.state.sellerReleased || !this.state.buyerWorkflowCompleted) return;
     const leg = this.#currentLeg();
     if (!leg) return;
+    if (this.state.resourceAuctionEnabled === false) return this.#completeLeg();
     if (leg.buyer.accountLabel === this.state.mainAccountLabel) this.#startMainBuy(leg.buyer);
     else this.#startResourceAuction(leg.buyer);
   }
@@ -965,6 +982,9 @@ export class EightAccountPlan {
   #startCurrentLeg({ recoverPartialTransfer = false } = {}) {
     const leg = this.#currentLeg();
     if (!leg) return this.#intervene("计划交接序号无效", "系统");
+    if (leg.seller.accountLabel === leg.buyer.accountLabel) {
+      return this.#intervene("跳过异常账号后没有其他接收账号，已停止装备转移", leg.seller.accountLabel);
+    }
     const prior = this.#record();
     const binding = ({ deviceId, accountIndex, accountLabel, automation = {} }) => ({
       deviceId, accountIndex, accountLabel, map: this.#returnMapFor({ accountLabel }),
@@ -1067,11 +1087,8 @@ export class EightAccountPlan {
       if (postTransferCleanup) {
         const record = this.#record();
         if (record) record.warning = "卖方收尾命令失败";
-        this.state.warnings.push({ account: action.accountLabel, createdAt: this.now(),
-          result: "seller_cleanup_warning",
-          message: `${action.command} 未完成：${String(message || "APP拒绝命令").slice(0, 120)}` });
-        this.state.sellerCleaned = true;
-        this.state.updatedAt = this.now();
+        this.#recordSellerCleanupFailure(action.accountLabel,
+          `${action.command} 未完成：${String(message || "APP拒绝命令").slice(0, 120)}`);
         return this.snapshot();
       }
       if (this.state.phase === "main_buy_running" && action.command === "run_auction_buy") {

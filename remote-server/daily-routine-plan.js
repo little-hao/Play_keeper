@@ -39,10 +39,20 @@ export class DailyRoutinePlan {
   }
 
   onCommandResult(action, success, message = "") {
-    if (action?.parameters?.runId !== this.state.runId) return this.snapshot();
+    if (this.state.status !== "running" || action?.parameters?.runId !== this.state.runId) return this.snapshot();
     const account = this.state.accounts.find((entry) => entry.deviceId === action.deviceId
       && entry.accountIndex === action.accountIndex);
-    if (account && !success) {
+    if (account && action.command === "reload_account") {
+      if (account.status !== "refreshing" || account.refreshReadyAt) return this.snapshot();
+      if (success) {
+        account.refreshReadyAt = this.now() + 4_000;
+        account.message = "已请求刷新，等待页面载入";
+        this.#publish();
+        return this.snapshot();
+      }
+      message = "刷新当前页面失败：" + (message || "APP 未确认");
+    }
+    if (account && !success && !TERMINAL.has(account.status)) {
       account.status = "error";
       account.message = message || "APP 拒绝执行";
       account.updatedAt = this.now();
@@ -136,6 +146,12 @@ export class DailyRoutinePlan {
   }
 
   tick() {
+    if (this.state.status === "running") {
+      const ready = this.state.accounts.filter(account => account.status === "refreshing"
+        && account.refreshReadyAt && account.refreshReadyAt <= this.now());
+      for (const account of ready) this.#startRefreshedAccount(account);
+      if (ready.length) this.#settle();
+    }
     if (this.state.auctionDecision === "pending"
         && this.now() >= this.state.auctionDecisionDeadlineAt) {
       this.state.auctionDecision = "no";
@@ -216,24 +232,39 @@ export class DailyRoutinePlan {
           && entry.status === "queued")) {
         if (occupied >= limit) break;
         account.dispatched = true;
-        const returnMap = String(this.state.options.returnMaps?.[account.accountLabel]
-          || this.state.options.returnMap || "圣诞小屋").trim();
         try {
+          account.status = "refreshing";
+          account.message = "正在刷新当前页面";
           this.emitAction({ deviceId: account.deviceId, accountIndex: account.accountIndex,
-            accountLabel: account.accountLabel, command: "run_daily_routine",
-            stepId: `${this.state.runId}:${account.deviceId}:${account.accountIndex}`,
-            parameters: { accountIndex: account.accountIndex, runId: this.state.runId,
-              items: this.state.options.dungeonItems,
-              skill: this.state.options.skill || "auto", returnMap } });
-          account.status = "running";
-          account.message = `已下发；完成后返回${returnMap}挂机`;
+            accountLabel: account.accountLabel, command: "reload_account",
+            stepId: `${this.state.runId}:reload:${account.deviceId}:${account.accountIndex}`,
+            parameters: { accountIndex: account.accountIndex, runId: this.state.runId } });
           occupied++;
         } catch (error) {
           account.status = "error";
-          account.message = String(error?.message || error);
+          account.message = "刷新当前页面失败：" + String(error?.message || error);
         }
         account.updatedAt = this.now();
       }
     }
+  }
+
+  #startRefreshedAccount(account) {
+    const returnMap = String(this.state.options.returnMaps?.[account.accountLabel]
+      || this.state.options.returnMap || "圣诞小屋").trim();
+    try {
+      this.emitAction({ deviceId: account.deviceId, accountIndex: account.accountIndex,
+        accountLabel: account.accountLabel, command: "run_daily_routine",
+        stepId: `${this.state.runId}:${account.deviceId}:${account.accountIndex}`,
+        parameters: { accountIndex: account.accountIndex, runId: this.state.runId,
+          items: this.state.options.dungeonItems,
+          skill: this.state.options.skill || "auto", returnMap } });
+      account.status = "running";
+      account.message = `已下发；完成后返回${returnMap}挂机`;
+    } catch (error) {
+      account.status = "error";
+      account.message = String(error?.message || error);
+    }
+    account.updatedAt = this.now();
   }
 }

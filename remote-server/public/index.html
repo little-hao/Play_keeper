@@ -120,6 +120,7 @@
           <label>装备定向转移单价（金币）
             <input id="planEquipmentPrice" type="number" min="1" max="9999999" value="920" placeholder="默认 920">
           </label>
+          <label class="toggle-row span-2"><input type="checkbox" id="planResourceAuctionEnabled"> 执行道具拍卖与购买（仅本轮）</label>
           <label>道具组合
             <select id="planResourcePreset">
               <option value="one">组合1：曙光/进化/强化丹A/B/天仙玉露</option>
@@ -217,7 +218,10 @@
           <label>卖方保留数量<select id="accountDailyResourceReserve"><option value="1">保留1个</option><option value="0">保留0个</option></select></label>
           <label class="toggle-row"><input id="accountDailyEmailEnabled" type="checkbox"> 完成后发送邮件通知</label>
           <label>通知邮箱<input id="accountDailyEmail" type="email" placeholder="填写接收完成情况与背包合计的邮箱"></label>
+          <label class="toggle-row"><input id="accountDailyScheduleEnabled" type="checkbox"> 每天定时运行</label>
+          <label>运行时间（北京时间）<input id="accountDailyScheduleTime" type="time" value="04:00"></label>
         </div>
+        <small id="accountDailyScheduleStatus">每日定时未启用</small>
         <div id="accountDailyProgress" class="daily-routine-progress"></div>
         <div id="accountDailyAuction" class="auction-decision hidden">
           <strong>是否将默认道具依次拍卖到主号 hao？</strong>
@@ -414,6 +418,6 @@
       <div id="selectOptions" class="select-options" role="radiogroup"></div>
     </section>
   </div>
-  <script type="module" src="/app.js?v=2.0.11"></script>
+  <script type="module" src="/app.js?v=2.0.11-prod-2001105"></script>
 </body>
 </html>
